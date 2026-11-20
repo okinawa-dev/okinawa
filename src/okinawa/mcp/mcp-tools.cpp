@@ -5,6 +5,7 @@
 #include "mcp-internal.hpp"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <map>
 #include <mutex>
@@ -51,55 +52,90 @@ bool OkMcpArgs::has(const std::string &key) const {
   return _impl->value.contains(key);
 }
 
+namespace {
+  // The member `key` of an object, or null when missing.
+  const json *member(const json &object, const std::string &key) {
+    json::const_iterator it = object.find(key);
+    if (it == object.end()) {
+      return nullptr;
+    }
+    return &(*it);
+  }
+}  // namespace
+
 std::string OkMcpArgs::getString(const std::string &key,
                                  const std::string &fallback) const {
-  if (!has(key) || !_impl->value[key].is_string()) {
+  const json *v = member(_impl->value, key);
+  if (v == nullptr || !v->is_string()) {
     return fallback;
   }
-  return _impl->value[key].get<std::string>();
+  return v->get<std::string>();
 }
 
 double OkMcpArgs::getNumber(const std::string &key, double fallback) const {
-  if (!has(key) || !_impl->value[key].is_number()) {
+  const json *v = member(_impl->value, key);
+  if (v == nullptr || !v->is_number()) {
     return fallback;
   }
-  return _impl->value[key].get<double>();
+  return v->get<double>();
 }
 
 int OkMcpArgs::getInt(const std::string &key, int fallback) const {
-  if (!has(key) || !_impl->value[key].is_number()) {
+  const json *v = member(_impl->value, key);
+  if (v == nullptr || !v->is_number()) {
     return fallback;
   }
-  return static_cast<int>(_impl->value[key].get<double>());
+  if (v->is_number_float()) {
+    double d = v->get<double>();
+    if (!std::isfinite(d) || d < static_cast<double>(INT_MIN) ||
+        d > static_cast<double>(INT_MAX)) {
+      return fallback;
+    }
+    return static_cast<int>(d);
+  }
+  if (v->is_number_unsigned()) {
+    unsigned long long u = v->get<unsigned long long>();
+    if (u > static_cast<unsigned long long>(INT_MAX)) {
+      return fallback;
+    }
+    return static_cast<int>(u);
+  }
+  long long n = v->get<long long>();
+  if (n < INT_MIN || n > INT_MAX) {
+    return fallback;
+  }
+  return static_cast<int>(n);
 }
 
 bool OkMcpArgs::getBool(const std::string &key, bool fallback) const {
-  if (!has(key) || !_impl->value[key].is_boolean()) {
+  const json *v = member(_impl->value, key);
+  if (v == nullptr || !v->is_boolean()) {
     return fallback;
   }
-  return _impl->value[key].get<bool>();
+  return v->get<bool>();
 }
 
-std::vector<std::string> OkMcpArgs::getStringList(
-    const std::string &key) const {
+std::vector<std::string>
+OkMcpArgs::getStringList(const std::string &key) const {
   std::vector<std::string> out;
-  if (!has(key) || !_impl->value[key].is_array()) {
+  const json              *list = member(_impl->value, key);
+  if (list == nullptr || !list->is_array()) {
     return out;
   }
-  const json &list = _impl->value[key];
-  for (size_t i = 0; i < list.size(); i++) {
-    if (list[i].is_string()) {
-      out.push_back(list[i].get<std::string>());
+  for (size_t i = 0; i < list->size(); i++) {
+    if ((*list)[i].is_string()) {
+      out.push_back((*list)[i].get<std::string>());
     }
   }
   return out;
 }
 
 std::string OkMcpArgs::getJson(const std::string &key) const {
-  if (!has(key)) {
+  const json *v = member(_impl->value, key);
+  if (v == nullptr) {
     return "";
   }
-  return _impl->value[key].dump();
+  return v->dump();
 }
 
 std::string OkMcpArgs::text() const {
@@ -149,24 +185,41 @@ void OkMcpResult::setError(const std::string &message) {
   addText(message);
 }
 
-std::string OkMcpResult::toJsonText() const {
-  json content = json::array();
-  for (size_t i = 0; i < parts.size(); i++) {
-    json one;
-    if (parts[i].image) {
-      one["type"]     = "image";
-      one["data"]     = parts[i].data;
-      one["mimeType"] = "image/png";
-    } else {
-      one["type"] = "text";
-      one["text"] = parts[i].data;
-    }
-    content.push_back(one);
+// Friend of OkMcpArgs and OkMcpResult: reaches their JSON for engine code.
+struct OkMcpAccess {
+  static OkMcpArgs args(const json &value) {
+    OkMcpArgs out("");
+    out._impl->value = value;
+    return out;
   }
-  json out;
-  out["content"] = content;
-  out["isError"] = error;
-  return out.dump();
+
+  static json result(const OkMcpResult &r) {
+    json content = json::array();
+    for (size_t i = 0; i < r.parts.size(); i++) {
+      json one;
+      if (r.parts[i].image) {
+        one["type"]     = "image";
+        one["data"]     = r.parts[i].data;
+        one["mimeType"] = "image/png";
+      } else {
+        one["type"] = "text";
+        one["text"] = r.parts[i].data;
+      }
+      content.push_back(one);
+    }
+    json out;
+    out["content"] = content;
+    out["isError"] = r.error;
+    return out;
+  }
+};
+
+json okMcpResultToJson(const OkMcpResult &result) {
+  return OkMcpAccess::result(result);
+}
+
+std::string OkMcpResult::toJsonText() const {
+  return OkMcpAccess::result(*this).dump();
 }
 
 const double OkMcp::LOOP_WAIT_SECONDS = 5.0;
@@ -186,24 +239,63 @@ namespace {
     OkMcpThread     thread;
   };
 
-  // get_state's own keys: a section may not replace them.
+  // get_state's own keys: a section may not replace them. Keep in sync
+  // with get_state in mcp-server.cpp.
   const char *const RESERVED_STATE[] = {
-      "camera_index", "position", "rotation_deg", "view",   "window",
-      "camera_count", "cameras",  "fps",          "scene",  "input",
-      "memory"};
+      "camera_index", "position",     "rotation_deg", "view",
+      "window",       "camera_count", "cameras",      "fps",
+      "scene",        "input",        "memory"};
 
-  std::mutex                                         registryMutex;
-  std::vector<ToolEntry>                             tools;
-  std::vector<std::pair<std::string, OkMcpStateProvider>> sections;
+  typedef std::vector<std::pair<std::string, OkMcpStateProvider>> SectionList;
 
+  // Function-local statics: safe if a registration runs during static
+  // initialisation of another translation unit.
+  std::mutex &registryMutex() {
+    static std::mutex m;
+    return m;
+  }
+
+  std::vector<ToolEntry> &toolList() {
+    static std::vector<ToolEntry> list;
+    return list;
+  }
+
+  SectionList &sectionList() {
+    static SectionList list;
+    return list;
+  }
+
+  // An object with object "properties" whose values are objects, and a
+  // "required" (if any) that lists only declared names.
   bool schemaIsUsable(const json &schema) {
-    return schema.is_object() && schema.contains("properties") &&
-           schema["properties"].is_object();
+    if (!schema.is_object() || !schema.contains("properties") ||
+        !schema["properties"].is_object()) {
+      return false;
+    }
+    const json &props = schema["properties"];
+    for (json::const_iterator it = props.begin(); it != props.end(); ++it) {
+      if (!it.value().is_object()) {
+        return false;
+      }
+    }
+    if (schema.contains("required")) {
+      const json &required = schema["required"];
+      if (!required.is_array()) {
+        return false;
+      }
+      for (size_t i = 0; i < required.size(); i++) {
+        if (!required[i].is_string() ||
+            !props.contains(required[i].get<std::string>())) {
+          return false;
+        }
+      }
+    }
+    return true;
   }
 
   int findTool(const std::string &name) {
-    for (size_t i = 0; i < tools.size(); i++) {
-      if (tools[i].name == name) {
+    for (size_t i = 0; i < toolList().size(); i++) {
+      if (toolList()[i].name == name) {
         return static_cast<int>(i);
       }
     }
@@ -211,12 +303,12 @@ namespace {
   }
 
   bool addTool(const ToolEntry &entry) {
-    std::scoped_lock lock(registryMutex);
+    std::scoped_lock lock(registryMutex());
     if (entry.name.empty() || findTool(entry.name) >= 0 ||
         !schemaIsUsable(entry.schema)) {
       return false;
     }
-    tools.push_back(entry);
+    toolList().push_back(entry);
     return true;
   }
 
@@ -289,8 +381,8 @@ namespace {
     if (value.is_array() && property.contains("items") &&
         property["items"].is_object()) {
       for (size_t i = 0; i < value.size(); i++) {
-        std::string inner = checkValue(
-            label + "[" + std::to_string(i) + "]", value[i], property["items"]);
+        std::string inner = checkValue(label + "[" + std::to_string(i) + "]",
+                                       value[i], property["items"]);
         if (!inner.empty()) {
           return inner;
         }
@@ -301,9 +393,10 @@ namespace {
 
   std::string validateParsed(const json &schema, const json &args) {
     const json &props = schema["properties"];
-    bool        open  = schema.contains("additionalProperties") &&
-                    schema["additionalProperties"].is_boolean() &&
-                    schema["additionalProperties"].get<bool>();
+    // Open only when additionalProperties is exactly true.
+    bool open = schema.contains("additionalProperties") &&
+                schema["additionalProperties"].is_boolean() &&
+                schema["additionalProperties"].get<bool>();
     if (!open) {
       std::string unknown;
       for (json::const_iterator it = args.begin(); it != args.end(); ++it) {
@@ -313,8 +406,7 @@ namespace {
       }
       if (!unknown.empty()) {
         std::string taken;
-        for (json::const_iterator it = props.begin(); it != props.end();
-             ++it) {
+        for (json::const_iterator it = props.begin(); it != props.end(); ++it) {
           taken += (taken.empty() ? "" : ", ") + it.key();
         }
         return "no such argument: " + unknown +
@@ -344,30 +436,45 @@ namespace {
   json errorJson(const std::string &message) {
     OkMcpResult r;
     r.setError(message);
-    return json::parse(r.toJsonText());
+    return okMcpResultToJson(r);
+  }
+
+  // "" and "null" mean no arguments. Otherwise the text must be a JSON
+  // object. Returns "" and fills args, or the reason.
+  std::string parseArguments(const std::string &text, json &args) {
+    if (text.empty()) {
+      args = json::object();
+      return "";
+    }
+    args = json::parse(text, nullptr, false);
+    if (args.is_discarded()) {
+      return "arguments are not JSON";
+    }
+    if (args.is_null()) {
+      args = json::object();
+    }
+    if (!args.is_object()) {
+      return "arguments must be a JSON object";
+    }
+    return "";
   }
 
   // Validates and runs an entry on the calling thread.
   json runEntry(const ToolEntry &entry, const std::string &argumentsJson) {
-    json args = argumentsJson.empty()
-                    ? json::object()
-                    : json::parse(argumentsJson, nullptr, false);
-    if (args.is_null()) {
-      args = json::object();
-    }
-    if (args.is_discarded() || !args.is_object()) {
-      return errorJson(entry.name + ": arguments are not JSON");
-    }
-    std::string why = validateParsed(entry.schema, args);
-    if (!why.empty()) {
-      return errorJson(entry.name + ": " + why);
-    }
     try {
+      json        args;
+      std::string why = parseArguments(argumentsJson, args);
+      if (why.empty()) {
+        why = validateParsed(entry.schema, args);
+      }
+      if (!why.empty()) {
+        return errorJson(entry.name + ": " + why);
+      }
       if (entry.rawHandler) {
         return entry.rawHandler(args);
       }
-      OkMcpArgs typed(args.dump());
-      return json::parse(entry.handler(typed).toJsonText());
+      OkMcpArgs typed = OkMcpAccess::args(args);
+      return okMcpResultToJson(entry.handler(typed));
     } catch (const std::exception &e) {
       return errorJson(entry.name + ": " + e.what());
     } catch (...) {
@@ -376,20 +483,20 @@ namespace {
   }
 
   bool copyEntry(const std::string &name, ToolEntry &out) {
-    std::scoped_lock lock(registryMutex);
+    std::scoped_lock lock(registryMutex());
     int              i = findTool(name);
     if (i < 0) {
       return false;
     }
-    out = tools[static_cast<size_t>(i)];
+    out = toolList()[static_cast<size_t>(i)];
     return true;
   }
 
 }  // namespace
 
-bool OkMcp::registerTool(const std::string &name,
-                         const std::string &description,
-                         const std::string &inputSchemaJson,
+bool OkMcp::registerTool(const std::string  &name,
+                         const std::string  &description,
+                         const std::string  &inputSchemaJson,
                          const OkMcpHandler &handler, OkMcpThread thread) {
   ToolEntry entry;
   entry.name        = name;
@@ -403,9 +510,9 @@ bool OkMcp::registerTool(const std::string &name,
   return addTool(entry);
 }
 
-bool okMcpRegisterRawTool(const std::string &name,
-                          const std::string &description,
-                          const json &inputSchema,
+bool okMcpRegisterRawTool(const std::string     &name,
+                          const std::string     &description,
+                          const json            &inputSchema,
                           const OkMcpRawHandler &handler, OkMcpThread thread) {
   ToolEntry entry;
   entry.name        = name;
@@ -420,37 +527,37 @@ bool okMcpRegisterRawTool(const std::string &name,
 }
 
 bool OkMcp::unregisterTool(const std::string &name) {
-  std::scoped_lock lock(registryMutex);
+  std::scoped_lock lock(registryMutex());
   int              i = findTool(name);
   if (i < 0) {
     return false;
   }
-  tools.erase(tools.begin() + i);
+  toolList().erase(toolList().begin() + i);
   return true;
 }
 
 bool OkMcp::hasTool(const std::string &name) {
-  std::scoped_lock lock(registryMutex);
+  std::scoped_lock lock(registryMutex());
   return findTool(name) >= 0;
 }
 
 std::vector<std::string> OkMcp::toolNames() {
-  std::scoped_lock         lock(registryMutex);
+  std::scoped_lock         lock(registryMutex());
   std::vector<std::string> names;
-  for (size_t i = 0; i < tools.size(); i++) {
-    names.push_back(tools[i].name);
+  for (size_t i = 0; i < toolList().size(); i++) {
+    names.push_back(toolList()[i].name);
   }
   return names;
 }
 
 std::string OkMcp::toolsListJson() {
-  std::scoped_lock lock(registryMutex);
+  std::scoped_lock lock(registryMutex());
   json             list = json::array();
-  for (size_t i = 0; i < tools.size(); i++) {
+  for (size_t i = 0; i < toolList().size(); i++) {
     json one;
-    one["name"]        = tools[i].name;
-    one["description"] = tools[i].description;
-    one["inputSchema"] = tools[i].schema;
+    one["name"]        = toolList()[i].name;
+    one["description"] = toolList()[i].description;
+    one["inputSchema"] = toolList()[i].schema;
     list.push_back(one);
   }
   return list.dump();
@@ -458,34 +565,58 @@ std::string OkMcp::toolsListJson() {
 
 bool OkMcp::registerState(const std::string        &name,
                           const OkMcpStateProvider &provider) {
+  if (name.empty() || !provider) {
+    return false;
+  }
   size_t reserved = sizeof(RESERVED_STATE) / sizeof(RESERVED_STATE[0]);
   for (size_t i = 0; i < reserved; i++) {
     if (name == RESERVED_STATE[i]) {
       return false;
     }
   }
-  std::scoped_lock lock(registryMutex);
-  for (size_t i = 0; i < sections.size(); i++) {
-    if (sections[i].first == name) {
+  std::scoped_lock lock(registryMutex());
+  for (size_t i = 0; i < sectionList().size(); i++) {
+    if (sectionList()[i].first == name) {
       return false;
     }
   }
-  sections.push_back(std::make_pair(name, provider));
+  sectionList().push_back(std::make_pair(name, provider));
   return true;
 }
 
+bool OkMcp::unregisterState(const std::string &name) {
+  std::scoped_lock lock(registryMutex());
+  SectionList     &list = sectionList();
+  for (size_t i = 0; i < list.size(); i++) {
+    if (list[i].first == name) {
+      list.erase(list.begin() + i);
+      return true;
+    }
+  }
+  return false;
+}
+
 std::string OkMcp::stateJson() {
-  std::vector<std::pair<std::string, OkMcpStateProvider>> copy;
+  SectionList copy;
   {
-    std::scoped_lock lock(registryMutex);
-    copy = sections;
+    std::scoped_lock lock(registryMutex());
+    copy = sectionList();
   }
   json out = json::object();
   for (size_t i = 0; i < copy.size(); i++) {
-    json one = json::parse(copy[i].second(), nullptr, false);
-    if (one.is_discarded()) {
+    json one;
+    try {
+      one = json::parse(copy[i].second(), nullptr, false);
+      if (one.is_discarded()) {
+        one          = json::object();
+        one["error"] = "state provider returned invalid JSON";
+      }
+    } catch (const std::exception &e) {
       one          = json::object();
-      one["error"] = "state provider returned invalid JSON";
+      one["error"] = e.what();
+    } catch (...) {
+      one          = json::object();
+      one["error"] = "state provider threw an unknown exception";
     }
     out[copy[i].first] = one;
   }
@@ -498,9 +629,10 @@ std::string OkMcp::validate(const std::string &inputSchemaJson,
   if (schema.is_discarded() || !schemaIsUsable(schema)) {
     return "schema is not an object with properties";
   }
-  json args = json::parse(argumentsJson, nullptr, false);
-  if (args.is_discarded() || !args.is_object()) {
-    return "arguments are not JSON";
+  json        args;
+  std::string why = parseArguments(argumentsJson, args);
+  if (!why.empty()) {
+    return why;
   }
   return validateParsed(schema, args);
 }
@@ -515,7 +647,7 @@ std::string OkMcp::call(const std::string &name,
 }
 
 void OkMcp::clear() {
-  std::scoped_lock lock(registryMutex);
-  tools.clear();
-  sections.clear();
+  std::scoped_lock lock(registryMutex());
+  toolList().clear();
+  sectionList().clear();
 }

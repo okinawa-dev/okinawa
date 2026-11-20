@@ -113,7 +113,7 @@ target("okinawa_test")
     add_files("tests/*.cpp")
     add_includedirs("tests")
     add_deps("okinawa")
-    add_packages("catch2")
+    add_packages("catch2", "nlohmann_json")  -- MCP internals tests read JSON
     -- Tests read data files by project-relative paths (e.g. tests/test-file.txt).
     set_rundir("$(projectdir)")
     add_tests("default")

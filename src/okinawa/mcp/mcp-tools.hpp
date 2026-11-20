@@ -35,6 +35,7 @@ public:
   std::string text() const;
 
 private:
+  friend struct OkMcpAccess;  // engine-internal JSON access
   struct Impl;
   Impl *_impl;
 };
@@ -47,7 +48,8 @@ public:
   OkMcpResult();
 
   void addText(const std::string &text);
-  // JSON travels as text content; it is checked and re-dumped compactly.
+  // JSON travels as text content: JSON text is re-dumped compactly; anything
+  // else is kept as plain text.
   void addJson(const std::string &jsonText);
   void addPng(const std::vector<unsigned char> &png);
   void addImageRgba(const std::vector<unsigned char> &rgba, int width,
@@ -60,6 +62,7 @@ public:
   std::string toJsonText() const;
 
 private:
+  friend struct OkMcpAccess;  // engine-internal JSON access
   struct Part {
     bool        image;
     std::string data;  // text, or base64 PNG
@@ -93,22 +96,32 @@ class OkMcp {
 public:
   OkMcp() = delete;
 
-  // False when the name is taken or the schema is not a JSON object with
-  // an object "properties" member.
-  static bool registerTool(const std::string &name,
-                           const std::string &description,
-                           const std::string &inputSchemaJson,
+  // False when: the name is empty or taken; the handler is empty; the
+  // schema does not parse; the schema is not an object with an object
+  // "properties" whose values are objects; or "required" is present and is
+  // not an array of strings that are all declared in "properties".
+  //
+  // Calls are checked against the schema before the handler runs. Checked:
+  // unknown arguments (refused unless additionalProperties is exactly true),
+  // required, type (string, number, integer, boolean, array, object), enum
+  // and array items. Not checked: nested object properties and the "null"
+  // type.
+  static bool registerTool(const std::string  &name,
+                           const std::string  &description,
+                           const std::string  &inputSchemaJson,
                            const OkMcpHandler &handler,
                            OkMcpThread         thread = OkMcpThread::LOOP);
-  static bool                     unregisterTool(const std::string &name);
-  static bool                     hasTool(const std::string &name);
+  static bool unregisterTool(const std::string &name);
+  static bool hasTool(const std::string &name);
   static std::vector<std::string> toolNames();
   // [{"name","description","inputSchema"}...] for tools/list.
   static std::string toolsListJson();
 
-  // Adds a section to get_state. False for a name get_state already uses.
+  // Adds a section to get_state. False for an empty name or provider, or a
+  // name get_state already uses or another section holds.
   static bool registerState(const std::string        &name,
                             const OkMcpStateProvider &provider);
+  static bool unregisterState(const std::string &name);
   // {"<name>": <section>...}; call on the loop thread.
   static std::string stateJson();
 
@@ -132,8 +145,8 @@ public:
   static bool runOnLoop(const std::function<void()> &work,
                         double timeoutSeconds = LOOP_WAIT_SECONDS);
   // The engine loop calls this once a frame, before the swap.
-  static void drainLoop();
-  static void setLoopActive(bool active);
+  static void          drainLoop();
+  static void          setLoopActive(bool active);
   static unsigned long frameCount();
   // True when `frames` frames have been drained after the call.
   static bool waitFrames(int frames, double timeoutSeconds);
