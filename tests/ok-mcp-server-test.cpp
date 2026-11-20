@@ -6,48 +6,52 @@
 #include "okinawa/mcp/mcp-tools.hpp"
 #include "okinawa/utils/logger.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <httplib.h>
+#include <nlohmann/json.hpp>
 #include <string>
 #include <vector>
 
+using nlohmann::json;
+
 namespace {
-// Away from the 8765 an app may be using. A port something else on this
-// machine already holds skips the test instead of failing it.
-const int TEST_PORT = 18765;
+  // Away from the 8765 an app may be using. A port something else on this
+  // machine already holds skips the test instead of failing it.
+  const int TEST_PORT = 18765;
 
-const char *const BUILTINS[] = {"view_frame",
-                                "screenshot",
-                                "press_key",
-                                "mouse",
-                                "press_keys",
-                                "view",
-                                "set_item_visible",
-                                "get_performance",
-                                "config",
-                                "console",
-                                "quit",
-                                "input",
-                                "get_state"};
+  const char *const BUILTINS[] = {"view_frame",
+                                  "screenshot",
+                                  "press_key",
+                                  "mouse",
+                                  "press_keys",
+                                  "view",
+                                  "set_item_visible",
+                                  "get_performance",
+                                  "config",
+                                  "console",
+                                  "quit",
+                                  "input",
+                                  "get_state"};
 
-bool has(const std::string &text, const std::string &part) {
-  return text.find(part) != std::string::npos;
-}
-
-// The registry starts and ends clean even when a REQUIRE fails.
-struct RegistryGuard {
-  RegistryGuard() {
-    OkMcp::resetLoop();
-    OkMcp::clear();
+  bool has(const std::string &text, const std::string &part) {
+    return text.find(part) != std::string::npos;
   }
-  ~RegistryGuard() {
-    OkMcp::resetLoop();
-    OkMcp::clear();
-  }
-};
-} // namespace
+
+  // The registry starts and ends clean even when a REQUIRE fails.
+  struct RegistryGuard {
+    RegistryGuard() {
+      OkMcp::resetLoop();
+      OkMcp::clear();
+    }
+    ~RegistryGuard() {
+      OkMcp::resetLoop();
+      OkMcp::clear();
+    }
+  };
+}  // namespace
 
 TEST_CASE("A server reports a port it cannot bind", "[mcp-server]") {
   RegistryGuard guard;
-  OkMcpServer first(TEST_PORT);
+  OkMcpServer   first(TEST_PORT);
   if (!first.start()) {
     SKIP("port " << TEST_PORT << " is used by something else here");
   }
@@ -60,7 +64,7 @@ TEST_CASE("A server reports a port it cannot bind", "[mcp-server]") {
 
 TEST_CASE("Starting registers the built-in and engine tools", "[mcp-server]") {
   RegistryGuard guard;
-  OkMcpServer server(TEST_PORT + 1);
+  OkMcpServer   server(TEST_PORT + 1);
   if (!server.start()) {
     SKIP("port " << (TEST_PORT + 1) << " is used by something else here");
   }
@@ -139,7 +143,7 @@ TEST_CASE("A built-in the application already took is kept and warned about",
 
 TEST_CASE("A stopped server's built-ins run nothing", "[mcp-server]") {
   RegistryGuard guard;
-  OkMcpServer server(TEST_PORT + 1);
+  OkMcpServer   server(TEST_PORT + 1);
   if (!server.start()) {
     SKIP("port " << (TEST_PORT + 1) << " is used by something else here");
   }
@@ -151,4 +155,78 @@ TEST_CASE("A stopped server's built-ins run nothing", "[mcp-server]") {
   REQUIRE(has(out, "console: did not run"));
 }
 
-#endif // OKINAWA_WITH_MCP
+namespace {
+  // One JSON-RPC POST to the server; status 0 when nothing answered.
+  int post(httplib::Client &client, const std::string &body,
+           std::string &answer) {
+    httplib::Result res = client.Post("/mcp", body, "application/json");
+    if (!res) {
+      return 0;
+    }
+    answer = res->body;
+    return res->status;
+  }
+}  // namespace
+
+TEST_CASE("A round trip over HTTP lists and calls tools", "[mcp-server]") {
+  RegistryGuard guard;
+  OkMcpServer   server(TEST_PORT + 2);
+  if (!server.start()) {
+    SKIP("port " << (TEST_PORT + 2) << " is used by something else here");
+  }
+  httplib::Client client("127.0.0.1", TEST_PORT + 2);
+  std::string     answer;
+
+  SECTION("tools/list carries the built-ins and the engine tools") {
+    REQUIRE(post(client,
+                 "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}",
+                 answer) == 200);
+    json        reply = json::parse(answer);
+    const json &tools = reply["result"]["tools"];
+    REQUIRE(tools.is_array());
+    bool frame = false;
+    bool log   = false;
+    for (size_t i = 0; i < tools.size(); i++) {
+      frame = frame || tools[i]["name"] == "view_frame";
+      log   = log || tools[i]["name"] == "get_log";
+    }
+    REQUIRE(frame);
+    REQUIRE(log);
+  }
+  SECTION("tools/call runs a request-thread tool") {
+    // get_log runs on the request thread: no frame needs to be drawn.
+    REQUIRE(post(client,
+                 "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\","
+                 "\"params\":{\"name\":\"get_log\",\"arguments\":{}}}",
+                 answer) == 200);
+    json reply = json::parse(answer);
+    REQUIRE(reply["id"] == 2);
+    REQUIRE(reply["result"]["isError"] == false);
+    REQUIRE(reply["result"]["content"].is_array());
+    REQUIRE(reply["result"]["content"].size() >= 1);
+  }
+  SECTION("an unknown tool is a tool error") {
+    REQUIRE(post(client,
+                 "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\","
+                 "\"params\":{\"name\":\"no_such_tool\"}}",
+                 answer) == 200);
+    json reply = json::parse(answer);
+    REQUIRE(reply["result"]["isError"] == true);
+    REQUIRE(has(reply["result"].dump(), "unknown tool: no_such_tool"));
+  }
+  SECTION("a notification is acknowledged and not answered") {
+    REQUIRE(post(client,
+                 "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/"
+                 "initialized\"}",
+                 answer) == 202);
+    REQUIRE(answer.empty());
+  }
+  SECTION("a body that is not JSON is a parse error") {
+    REQUIRE(post(client, "this is not json", answer) == 200);
+    json reply = json::parse(answer);
+    REQUIRE(reply["error"]["code"] == -32700);
+  }
+  server.stop();
+}
+
+#endif  // OKINAWA_WITH_MCP

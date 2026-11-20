@@ -113,7 +113,8 @@ target("okinawa_test")
     add_files("tests/*.cpp")
     add_includedirs("tests")
     add_deps("okinawa")
-    add_packages("catch2", "nlohmann_json")  -- MCP internals tests read JSON
+    -- MCP internals tests read JSON; the server test talks HTTP to it.
+    add_packages("catch2", "nlohmann_json", "cpp-httplib")
     -- The same MCP choice as the library, so a forced --mcp in a release
     -- mode compiles the server tests too instead of leaving them out.
     add_options("mcp", "no-mcp")
