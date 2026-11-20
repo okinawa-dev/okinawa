@@ -724,12 +724,23 @@ namespace {
 
   typedef std::deque<std::shared_ptr<LoopItem>> LoopQueue;
 
+  // NEVER: no loop was ever turned on, so work runs inline wherever it is
+  // asked for. ACTIVE: work from other threads is queued for the loop.
+  // STOPPED: the loop was on and is not any more; only its own thread may
+  // still run work. Zero is NEVER, so a zero-initialised LoopShared starts
+  // there.
+  enum LoopMode {
+    LOOP_NEVER = 0,
+    LOOP_ACTIVE,
+    LOOP_STOPPED
+  };
+
   // The queue and who drains it. Lock order: mutex, then an item's mutex.
   struct LoopShared {
     std::mutex      mutex;
     LoopQueue       queue;
     std::thread::id thread;  // set by setLoopThread or the last drain
-    bool            active;
+    LoopMode        mode;
   };
 
   struct FrameClock {
@@ -763,10 +774,37 @@ namespace {
     return std::chrono::milliseconds(static_cast<long>(seconds * 1000.0));
   }
 
-  bool loopIsActive() {
+  LoopMode loopMode() {
     LoopShared      &shared = loopShared();
     std::scoped_lock lock(shared.mutex);
-    return shared.active;
+    return shared.mode;
+  }
+
+  bool loopIsActive() {
+    return loopMode() == LOOP_ACTIVE;
+  }
+
+  // Cancels every call in `dropped` still waiting to start, and wakes
+  // every wait for frames so it sees the loop's new state.
+  void releaseWaiters(LoopQueue &dropped) {
+    for (size_t i = 0; i < dropped.size(); i++) {
+      std::shared_ptr<LoopItem> item = dropped[i];
+      {
+        std::scoped_lock lock(item->mutex);
+        if (item->state != LOOP_QUEUED) {
+          continue;
+        }
+        item->state = LOOP_CANCELLED;
+      }
+      item->changed.notify_all();
+    }
+    // Taking the clock's mutex orders this after a waiter's check, so no
+    // wake-up is lost.
+    FrameClock &clock = frameClock();
+    {
+      std::scoped_lock lock(clock.mutex);
+    }
+    clock.drawn.notify_all();
   }
 
   bool onLoopThread() {
@@ -800,33 +838,34 @@ void OkMcp::setLoopActive(bool active) {
   LoopQueue   dropped;
   {
     std::scoped_lock lock(shared.mutex);
-    shared.active = active;
-    if (!active) {
-      shared.thread = std::thread::id();
-      dropped.swap(shared.queue);
-    }
-  }
-  // Nothing drains any more: release every call still waiting to start.
-  for (size_t i = 0; i < dropped.size(); i++) {
-    std::shared_ptr<LoopItem> item = dropped[i];
-    {
-      std::scoped_lock lock(item->mutex);
-      if (item->state != LOOP_QUEUED) {
-        continue;
+    if (active) {
+      // A loop that stopped is a new loop when it comes back: the thread
+      // that drained it before is not known to drain this one.
+      if (shared.mode == LOOP_STOPPED) {
+        shared.thread = std::thread::id();
       }
-      item->state = LOOP_CANCELLED;
+      shared.mode = LOOP_ACTIVE;
+      return;
     }
-    item->changed.notify_all();
+    // The thread is kept: work asked for on it still runs, inline.
+    shared.mode = LOOP_STOPPED;
+    dropped.swap(shared.queue);
   }
-  if (!active) {
-    // And every wait for frames that will not come. Taking the clock's
-    // mutex orders this after a waiter's check, so no wake-up is lost.
-    FrameClock &clock = frameClock();
-    {
-      std::scoped_lock lock(clock.mutex);
-    }
-    clock.drawn.notify_all();
+  // Nothing drains any more: release every call still waiting to start,
+  // and every wait for frames that will not come.
+  releaseWaiters(dropped);
+}
+
+void OkMcp::resetLoop() {
+  LoopShared &shared = loopShared();
+  LoopQueue   dropped;
+  {
+    std::scoped_lock lock(shared.mutex);
+    shared.mode   = LOOP_NEVER;
+    shared.thread = std::thread::id();
+    dropped.swap(shared.queue);
   }
+  releaseWaiters(dropped);
 }
 
 void OkMcp::setLoopThread() {
@@ -846,7 +885,11 @@ bool OkMcp::runOnLoop(const std::function<void()> &work,
     // slip in between and leave this call queued with nobody to drain it.
     LoopShared      &shared = loopShared();
     std::scoped_lock lock(shared.mutex);
-    inlineRun = !shared.active || std::this_thread::get_id() == shared.thread;
+    bool             onThread = std::this_thread::get_id() == shared.thread;
+    if (shared.mode == LOOP_STOPPED && !onThread) {
+      return false;  // nobody drains, and this is not the thread to run it
+    }
+    inlineRun = shared.mode == LOOP_NEVER || onThread;
     if (!inlineRun) {
       shared.queue.push_back(item);
     }
@@ -878,7 +921,7 @@ void OkMcp::drainLoop() {
   LoopQueue   local;
   {
     std::scoped_lock lock(shared.mutex);
-    if (shared.active) {
+    if (shared.mode == LOOP_ACTIVE) {
       shared.thread = std::this_thread::get_id();
     }
     local.swap(shared.queue);
@@ -921,11 +964,17 @@ unsigned long OkMcp::frameCount() {
 }
 
 bool OkMcp::waitFrames(int count, double timeoutSeconds) {
-  if (count <= 0 || !loopIsActive()) {
+  if (count <= 0) {
     return true;
   }
-  if (onLoopThread()) {
-    return false;  // frames are drawn by this thread: they never come
+  LoopMode mode = loopMode();
+  if (mode == LOOP_NEVER) {
+    return true;  // no loop: there is nothing to wait for
+  }
+  if (mode == LOOP_STOPPED || onLoopThread()) {
+    // Stopped, no frame will come; on the loop thread, frames are drawn by
+    // this thread, so they never come either.
+    return false;
   }
   FrameClock                  &clock = frameClock();
   std::unique_lock<std::mutex> lock(clock.mutex);

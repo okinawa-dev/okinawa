@@ -144,20 +144,36 @@ public:
   static std::string dispatch(const std::string &name,
                               const std::string &argumentsJson);
 
-  // Runs work on the loop thread and waits for it. Runs it inline when the
-  // loop is not active or when already on the loop thread. A call not
-  // started within timeoutSeconds (NaN or negative: none; at most an hour)
-  // is cancelled and never runs; the answer is then false, as it is when
-  // the loop stops first. A call that started is waited for to the end,
-  // and what it throws is rethrown here, as it would be inline.
+  // Runs work on the loop thread and waits for it.
+  //
+  // The loop is in one of three states. Never activated (no server, or a
+  // test): the work runs inline on the calling thread. Active: it runs
+  // inline when already on the loop thread, otherwise it is queued for the
+  // next drainLoop. Stopped (turned off): it runs
+  // inline on the loop thread, and from any other thread it is refused at
+  // once, because nothing will drain it and running it there would run it
+  // on the wrong thread while the engine may be going away.
+  //
+  // A call not started within timeoutSeconds (NaN or negative: none; at
+  // most an hour) is cancelled and never runs; the answer is then false,
+  // as it is when the loop stops first or has stopped. A call that started
+  // is waited for to the end, and what it throws is rethrown here, as it
+  // would be inline.
   static bool runOnLoop(const std::function<void()> &work,
                         double timeoutSeconds = LOOP_WAIT_SECONDS);
   // The engine loop calls this once a frame, before the swap.
   static void drainLoop();
-  // Turning the loop off forgets the loop thread and cancels every call
-  // still waiting to start (their runOnLoop answers false), so no caller
-  // waits at shutdown. Turning it on keeps a thread named by setLoopThread.
+  // Turning the loop on makes it active; a loop that had stopped forgets
+  // its thread then, while one never activated keeps a thread named by
+  // setLoopThread. Turning it off stops it, whether or not it was ever
+  // active: every call still waiting to start is cancelled (their
+  // runOnLoop answers false), so no caller waits at shutdown, and later
+  // calls from any thread but the loop's are refused.
   static void setLoopActive(bool active);
+  // Back to never activated, with no loop thread, releasing anything still
+  // queued or waiting for frames: for tests, and an engine that exits and
+  // initialises again.
+  static void resetLoop();
   // Names the calling thread as the loop thread, so runOnLoop from it runs
   // inline even before its first drainLoop. Call from the thread that will
   // drain, before the first frame (OkCore does when the server is enabled).
@@ -165,9 +181,9 @@ public:
   static void          setLoopThread();
   static unsigned long frameCount();
   // True when `frames` frames have been drained after the call, at once
-  // when frames <= 0 or the loop is not active. False at once on the loop
-  // thread, which would wait for frames only it can draw, and false when
-  // the loop is turned off during the wait.
+  // when frames <= 0 or the loop was never activated. False at once on the
+  // loop thread, which would wait for frames only it can draw, and when the
+  // loop has stopped; false when it is turned off during the wait.
   static bool waitFrames(int frames, double timeoutSeconds);
 
   // The tools that need no HTTP: view_target, get_log, jobs, wait_frames.

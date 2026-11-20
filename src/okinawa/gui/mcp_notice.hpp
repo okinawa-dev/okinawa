@@ -9,8 +9,9 @@
  *
  * An agent cannot see a log, and a person cannot see why the agent cannot
  * connect, so it is said where both look: on the frame, which the person
- * sees and any capture shows. Modelled on OkInputNotice, and placed in the
- * opposite corner so the two never cover each other.
+ * sees and any capture shows. Modelled on OkInputNotice. It sits in the
+ * top right corner: the input notice is at the bottom left and the stats
+ * panel at the top left, so none of them covers another.
  */
 class OkMcpNotice {
 public:

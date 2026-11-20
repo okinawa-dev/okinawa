@@ -31,7 +31,6 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 
-#include <atomic>
 #include <chrono>
 #include <climits>
 #include <cmath>
@@ -85,13 +84,6 @@ namespace {
   // tools are plain functions in the registry, not members.
   double measuredFps = 0.0;
 
-  // True while a server is serving. The built-ins reach the engine only
-  // then: once the server stops, the loop is no longer active and the
-  // registry would run their loop work inline, on whatever thread asked,
-  // while the engine is being torn down. Set before the loop is turned
-  // off, so any work that does run inline afterwards sees it cleared.
-  std::atomic<bool> serving(false);
-
   double radToDeg(double r) {
     return r * kHalfTurnDeg / kPi;
   }
@@ -128,8 +120,6 @@ namespace {
     return p;
   }
 
-  // Whether the person at the window can drive the app, and for how much
-  // longer it is being ignored. Loop thread.
   // The modifier bits, written out: "ctrl+shift", or "" for none. A
   // report is read by a person or by an agent, and neither of them
   // should have to decode a bitmask.
@@ -150,6 +140,8 @@ namespace {
     return out;
   }
 
+  // Whether the person at the window can drive the app, and for how much
+  // longer it is being ignored. Loop thread.
   json inputStateJson() {
     double left = OkCore::userInputBlockedFor();
     json   r;
@@ -249,18 +241,15 @@ namespace {
    *
    * Every built-in runs on the request thread, because it waits or sleeps
    * between loop calls of its own, and reaches the loop only through
-   * here. A call that timed out before it started never runs, and says
-   * so. What fn throws becomes an {"error"} answer on the loop side, so it
-   * never travels back up to the request thread as an exception.
+   * here. A call that did not start -- it timed out, or the loop has
+   * stopped and the registry refuses work from any thread but the loop's
+   * -- never runs, and says so. What fn throws becomes an {"error"} answer
+   * on the loop side, so it never travels back up to the request thread as
+   * an exception.
    */
   json onLoop(const std::function<json()> &fn) {
     std::shared_ptr<json> result(new json());
-    std::shared_ptr<bool> refused(new bool(false));
-    bool                  ran = OkMcp::runOnLoop([fn, result, refused]() {
-      if (!serving.load()) {
-        *refused = true;
-        return;
-      }
+    bool                  ran = OkMcp::runOnLoop([fn, result]() {
       try {
         *result = fn();
       } catch (const std::exception &e) {
@@ -272,18 +261,24 @@ namespace {
         (*result)["error"] = "exception on loop thread";
       }
     });
-    if (*refused || (!ran && !serving.load())) {
-      json r;
-      r["error"] = "the MCP server is not running; nothing was run";
-      return r;
-    }
     if (!ran) {
       json r;
-      r["error"] = "timed out before it started (is the app rendering?); it "
-                   "did not run";
+      r["error"] = "did not run: the loop did not start it in time (is the "
+                   "app rendering?), or it has stopped";
       return r;
     }
     return *result;
+  }
+
+  // Whether a loop answer is a failure: an object carrying an "error".
+  bool loopFailed(const json &answer) {
+    return answer.is_object() && answer.contains("error") &&
+           answer["error"].is_string();
+  }
+
+  // The tool error for a failed loop answer.
+  json loopError(const std::string &tool, const json &answer) {
+    return errorResult(tool + ": " + answer["error"].get<std::string>());
   }
 
   // A crop of the frame, in framebuffer pixels from the top left.
@@ -295,14 +290,14 @@ namespace {
     int  height;
   };
 
-  // A whole number of zero or more, read without overflow: larger than an
-  // int is clamped, which no frame is big enough to hold anyway.
-  bool readNonNegativeInt(const json &value, int &out) {
+  // A whole number of `least` or more, read without overflow: larger than
+  // an int is clamped, which no frame is big enough to hold anyway.
+  bool readIntAtLeast(const json &value, int least, int &out) {
     if (!value.is_number()) {
       return false;
     }
     double d = value.get<double>();
-    if (!std::isfinite(d) || d < 0.0 || std::floor(d) != d) {
+    if (!std::isfinite(d) || d < least || std::floor(d) != d) {
       return false;
     }
     out = d > static_cast<double>(INT_MAX) ? INT_MAX : static_cast<int>(d);
@@ -418,18 +413,22 @@ namespace {
       const json &r         = args["region"];
       const char *fields[4] = {"x", "y", "width", "height"};
       int *slots[4] = {&region.x, &region.y, &region.width, &region.height};
+      // A corner may sit on the edge; a side must be at least a pixel.
+      const int   least[4]  = {0, 0, 1, 1};
+      const char *wanted[4] = {"a non-negative integer",
+                               "a non-negative integer", "a positive integer",
+                               "a positive integer"};
       for (int i = 0; i < 4; i++) {
         if (!r.contains(fields[i]) ||
-            !readNonNegativeInt(r[fields[i]], *slots[i])) {
-          return errorResult(
-              std::string("view_frame: region needs a non-negative integer ") +
-              fields[i]);
+            !readIntAtLeast(r[fields[i]], least[i], *slots[i])) {
+          return errorResult(std::string("view_frame: region needs ") +
+                             wanted[i] + " " + fields[i]);
         }
       }
     }
     int maxSize = 0;
     if (args.contains("max_size") &&
-        !readNonNegativeInt(args["max_size"], maxSize)) {
+        !readIntAtLeast(args["max_size"], 0, maxSize)) {
       return errorResult("view_frame: max_size must be 0 or more");
     }
     std::vector<unsigned char> png;
@@ -481,6 +480,9 @@ namespace {
         }
         return json{{"commands", list}};
       });
+      if (loopFailed(r)) {
+        return loopError("console", r);
+      }
       return textResult(r.dump(2));
     }
     std::string line = args.value("line", std::string());
@@ -499,6 +501,9 @@ namespace {
       }
       return json{{"line", line}, {"output", out}};
     });
+    if (loopFailed(r)) {
+      return loopError("console", r);
+    }
     return textResult(r.dump(2));
   }
 
@@ -511,21 +516,25 @@ namespace {
     // pixels than points is half as many. Converted here, once, so
     // that a place read off an image can be handed back without the
     // caller knowing anything about the display it was drawn on.
-    double toLogical = onLoop([]() -> json {
-                         GLFWwindow *win = OkCore::getWindow();
-                         int         fbW = 0;
-                         int         fbH = 0;
-                         int         wW  = 0;
-                         int         wH  = 0;
-                         if (win != nullptr) {
-                           glfwGetFramebufferSize(win, &fbW, &fbH);
-                           glfwGetWindowSize(win, &wW, &wH);
-                         }
-                         json out;
-                         out["scale"] =
-                             (fbW > 0) ? static_cast<double>(wW) / fbW : 1.0;
-                         return out;
-                       }).value("scale", 1.0);
+    json scale = onLoop([]() -> json {
+      GLFWwindow *win = OkCore::getWindow();
+      int         fbW = 0;
+      int         fbH = 0;
+      int         wW  = 0;
+      int         wH  = 0;
+      if (win != nullptr) {
+        glfwGetFramebufferSize(win, &fbW, &fbH);
+        glfwGetWindowSize(win, &wW, &wH);
+      }
+      json out;
+      out["scale"] = (fbW > 0) ? static_cast<double>(wW) / fbW : 1.0;
+      return out;
+    });
+    if (loopFailed(scale)) {
+      return loopError("mouse", scale);
+    }
+    double toLogical = scale.value("scale", 1.0);
+    json   step;
     // Read here, on the request thread, and handed over as plain
     // values: what runs on the loop must not be holding a json.
     std::string action  = args.value("action", std::string());
@@ -545,7 +554,7 @@ namespace {
     }
 
     if (action == "move") {
-      onLoop([haveXY, x, y, dx, dy]() -> json {
+      step = onLoop([haveXY, x, y, dx, dy]() -> json {
         OkInput *input = OkCore::getInput();
         if (haveXY) {
           input->injectPointerTo(x, y);
@@ -554,9 +563,12 @@ namespace {
         }
         return json::object();
       });
+      if (loopFailed(step)) {
+        return loopError("mouse", step);
+      }
     } else if (action == "down" || action == "up") {
       bool down = action == "down";
-      onLoop([which, down, haveXY, x, y]() -> json {
+      step      = onLoop([which, down, haveXY, x, y]() -> json {
         OkInput *input = OkCore::getInput();
         if (haveXY) {
           input->injectPointerTo(x, y);
@@ -564,10 +576,13 @@ namespace {
         input->injectPointerButton(which, down);
         return json::object();
       });
+      if (loopFailed(step)) {
+        return loopError("mouse", step);
+      }
     } else if (action == "click") {
       // Down and up, a frame apart: an interface that never sees the
       // button held does not see a click at all.
-      onLoop([which, haveXY, x, y]() -> json {
+      step = onLoop([which, haveXY, x, y]() -> json {
         OkInput *input = OkCore::getInput();
         if (haveXY) {
           input->injectPointerTo(x, y);
@@ -575,16 +590,22 @@ namespace {
         input->injectPointerButton(which, true);
         return json::object();
       });
+      if (loopFailed(step)) {
+        return loopError("mouse", step);
+      }
       std::this_thread::sleep_for(std::chrono::milliseconds(kClickHoldMs));
-      onLoop([which]() -> json {
+      step = onLoop([which]() -> json {
         OkCore::getInput()->injectPointerButton(which, false);
         return json::object();
       });
+      if (loopFailed(step)) {
+        return loopError("mouse", step);
+      }
     } else if (action == "drag") {
       // In steps, with the button held: a drag delivered in one jump
       // is a gesture whose middle nothing sees, and half of what an
       // interface does with a drag is done while it is happening.
-      onLoop([which, haveXY, x, y]() -> json {
+      step = onLoop([which, haveXY, x, y]() -> json {
         OkInput *input = OkCore::getInput();
         if (haveXY) {
           input->injectPointerTo(x, y);
@@ -592,22 +613,31 @@ namespace {
         input->injectPointerButton(which, true);
         return json::object();
       });
+      if (loopFailed(step)) {
+        return loopError("mouse", step);
+      }
       for (int i = 1; i <= steps; i++) {
         double f  = static_cast<double>(i) / steps;
         double px = x + (toX - x) * f;
         double py = y + (toY - y) * f;
-        onLoop([px, py]() -> json {
+        step      = onLoop([px, py]() -> json {
           OkCore::getInput()->injectPointerTo(px, py);
           return json::object();
         });
+        if (loopFailed(step)) {
+          return loopError("mouse", step);
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(kDragStepMs));
       }
-      onLoop([which]() -> json {
+      step = onLoop([which]() -> json {
         OkCore::getInput()->injectPointerButton(which, false);
         return json::object();
       });
+      if (loopFailed(step)) {
+        return loopError("mouse", step);
+      }
     } else if (action == "wheel") {
-      onLoop([notches, haveXY, x, y]() -> json {
+      step = onLoop([notches, haveXY, x, y]() -> json {
         OkInput *input = OkCore::getInput();
         if (haveXY) {
           input->injectPointerTo(x, y);
@@ -615,6 +645,9 @@ namespace {
         input->injectPointerWheel(notches);
         return json::object();
       });
+      if (loopFailed(step)) {
+        return loopError("mouse", step);
+      }
     } else {
       return errorResult("unknown mouse action: " + action);
     }
@@ -629,17 +662,21 @@ namespace {
       at["y"] = toLogical > 0.0 ? py / toLogical : py;
       return at;
     });
+    if (loopFailed(where)) {
+      return loopError("mouse", where);
+    }
     return textResult(action + " done, pointer at " + where.dump());
   }
 
   // What press_key and press_keys share: hold the named keys, and the
   // modifiers with them, for duration_ms, then report the camera pose.
-  json pressKeysBody(const std::vector<std::string> &names, const json &args) {
+  json pressKeysBody(const std::string              &tool,
+                     const std::vector<std::string> &names, const json &args) {
     std::vector<OkKey> keys;
     for (size_t i = 0; i < names.size(); i++) {
       OkKey key = OkKeys::fromName(names[i]);
       if (key == OK_KEY_UNKNOWN) {
-        return errorResult("unknown key: " + names[i]);
+        return errorResult(tool + ": unknown key: " + names[i]);
       }
       keys.push_back(key);
     }
@@ -654,7 +691,7 @@ namespace {
     }
     double durationMs = args.value("duration_ms", kDefaultHoldMs);
     double seconds    = durationMs / kMsPerSecond;
-    onLoop([keys, mods, seconds]() -> json {
+    json   held       = onLoop([keys, mods, seconds]() -> json {
       OkInput *input = OkCore::getInput();
       // Modifiers first, so they are already down when the keys arrive,
       // and held for as long as the keys are.
@@ -666,10 +703,16 @@ namespace {
       }
       return json::object();
     });
+    if (loopFailed(held)) {
+      return loopError(tool, held);
+    }
     // Let the loop apply the held keys over its frames, then read the pose.
     std::this_thread::sleep_for(std::chrono::milliseconds(
         static_cast<long>(durationMs) + kPoseSettleMs));
     json pose = onLoop([]() -> json { return cameraPoseJson(); });
+    if (loopFailed(pose) && pose.size() == 1) {
+      return loopError(tool, pose);
+    }
     return textResult("held keys for " +
                       std::to_string(static_cast<long>(durationMs)) + "ms\n" +
                       pose.dump(2));
@@ -678,7 +721,7 @@ namespace {
   json pressKeyTool(const json &args) {
     std::vector<std::string> names;
     names.push_back(args.value("key", std::string()));
-    return pressKeysBody(names, args);
+    return pressKeysBody("press_key", names, args);
   }
 
   json pressKeysTool(const json &args) {
@@ -688,7 +731,7 @@ namespace {
         names.push_back(args["keys"][i].get<std::string>());
       }
     }
-    return pressKeysBody(names, args);
+    return pressKeysBody("press_keys", names, args);
   }
 
   json quitTool(const json &) {
@@ -723,11 +766,11 @@ namespace {
         "x", "y", "z", "yaw_deg", "pitch_deg", "distance"};
     for (const char *const field : NUMBER_FIELDS) {
       if (args.contains(field) && !args[field].is_number()) {
-        return errorResult(std::string(field) + " must be a number");
+        return errorResult(std::string("view: ") + field + " must be a number");
       }
     }
     if (args.contains("camera") && !args["camera"].is_string()) {
-      return errorResult("camera must be a string");
+      return errorResult("view: camera must be a string");
     }
 
     std::string camName   = args.value("camera", std::string());
@@ -768,20 +811,23 @@ namespace {
       OkObject *obj    = avatar ? avatar->getControlledObject() : nullptr;
       if ((hasX || hasY || hasZ) && obj == nullptr) {
         json e;
-        e["error"] = "view: there is no avatar to place; this application "
+        e["error"] = "there is no avatar to place; this application "
                      "drives its views through its own tools";
         return e;
       }
       OkCamera *cam = hasCam ? OkCore::getCameraAt(idx) : OkCore::getCamera();
-      if ((hasYaw || hasPitch) && (cam == nullptr || !cam->isOrbit())) {
+      // The camera named by `camera`, or the active one: the one the
+      // call would drive.
+      if ((hasYaw || hasPitch || hasDist) && cam == nullptr) {
         json e;
-        e["error"] = "view: the active camera does not orbit, so yaw_deg "
-                     "and pitch_deg do nothing here";
+        e["error"] = "there is no camera to drive";
         return e;
       }
-      if (hasDist && cam == nullptr) {
+      if ((hasYaw || hasPitch) && !cam->isOrbit()) {
         json e;
-        e["error"] = "view: there is no active camera to set a distance on";
+        e["error"] = "camera " + cam->getName() +
+                     " does not orbit, so yaw_deg and pitch_deg do nothing "
+                     "here (it takes distance)";
         return e;
       }
       if (hasCam) {
@@ -812,8 +858,8 @@ namespace {
       }
       return viewJson();
     });
-    if (out.contains("error")) {
-      return errorResult(out["error"].get<std::string>());
+    if (loopFailed(out)) {
+      return loopError("view", out);
     }
     return textResult(out.dump(2));
   }
@@ -842,6 +888,9 @@ namespace {
       it->setVisible(vis);
       return json{{"changed", 1}};
     });
+    if (loopFailed(r)) {
+      return loopError("set_item_visible", r);
+    }
     return textResult(r.dump(2));
   }
 
@@ -898,6 +947,9 @@ namespace {
       }
       return r;
     });
+    if (loopFailed(out)) {
+      return loopError("get_performance", out);
+    }
     return textResult(out.dump(2));
   }
 
@@ -935,6 +987,9 @@ namespace {
       r["value"] = OkConfig::getValueAsString(key);
       return r;
     });
+    if (loopFailed(out)) {
+      return loopError("config", out);
+    }
     return textResult(out.dump(2));
   }
 
@@ -954,6 +1009,9 @@ namespace {
       }
       return inputStateJson();
     });
+    if (loopFailed(out)) {
+      return loopError("input", out);
+    }
     return textResult(out.dump(2));
   }
 
@@ -1435,11 +1493,10 @@ struct OkMcpServer::Impl {
   httplib::Server server;
   std::thread     thread;
   // Whether start() succeeded and stop() has not run since: only a server
-  // that is serving may turn the loop and the built-ins off.
-  bool started = false;
-
+  // that is serving may turn the loop off.
+  bool started;
   // When the last frame was drained, for the measured frame rate.
-  double lastFrameTime = 0.0;
+  double lastFrameTime;
 };
 
 // ---------------------------------------------------------------------------
@@ -1472,8 +1529,10 @@ namespace {
 // ---------------------------------------------------------------------------
 
 OkMcpServer::OkMcpServer(int port) {
-  _impl       = new Impl();
-  _impl->port = port;
+  _impl                = new Impl();
+  _impl->port          = port;
+  _impl->started       = false;
+  _impl->lastFrameTime = 0.0;
 }
 
 OkMcpServer::~OkMcpServer() {
@@ -1516,7 +1575,10 @@ bool OkMcpServer::start() {
                       "application/json");
     } else if (method == "tools/list") {
       json result;
-      result["tools"] = json::parse(OkMcp::toolsListJson());
+      // The registry builds this text from JSON it holds, so it parses;
+      // checked anyway, since a throw here would reach httplib.
+      json tools      = json::parse(OkMcp::toolsListJson(), nullptr, false);
+      result["tools"] = tools.is_array() ? tools : json::array();
       res.set_content(makeResult(id, result).dump(), "application/json");
     } else if (method == "tools/call") {
       // The registry checks the arguments against the tool's schema and
@@ -1561,10 +1623,15 @@ bool OkMcpServer::start() {
     return false;
   }
   registerBuiltins();
-  serving = true;
   OkMcp::setLoopActive(true);
   _impl->started = true;
   _impl->thread  = std::thread([this]() { _impl->server.listen_after_bind(); });
+  // Returns once the server thread accepts, or has given up. Older
+  // httplib releases ignore a stop() that comes before the accept loop
+  // starts, and the join in stop() would then wait for ever; this one
+  // copes, but a start that returns before it is listening is a race
+  // whichever release is resolved.
+  _impl->server.wait_until_ready();
   return true;
 }
 
@@ -1573,12 +1640,11 @@ void OkMcpServer::stop() {
     return;
   }
   _impl->started = false;
-  // The built-ins first, then the loop: turning the loop off cancels every
-  // call still waiting for a frame, so the requests holding them answer at
-  // once instead of each waiting out its timeout before the join below can
-  // finish, and any loop work that would now run inline sees `serving`
-  // cleared and does nothing.
-  serving = false;
+  // The loop first: stopping it cancels every call still waiting for a
+  // frame, so the requests holding them answer at once instead of each
+  // waiting out its timeout before the join below can finish, and the
+  // registry refuses any loop work asked for afterwards from a request
+  // thread rather than running it there.
   OkMcp::setLoopActive(false);
   _impl->server.stop();
   if (_impl->thread.joinable()) {

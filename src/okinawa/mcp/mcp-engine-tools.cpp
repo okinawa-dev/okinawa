@@ -289,7 +289,7 @@ namespace {
       return r;
     }
     if (!drew) {
-      // waitFrames answers true at once when no loop is active.
+      // waitFrames answers true at once when no loop was ever activated.
       r.addText(
           "wait_frames: no render loop is running; nothing was waited for");
       return r;

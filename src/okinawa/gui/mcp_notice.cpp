@@ -50,7 +50,7 @@ void OkMcpNotice::update() {
   if (layer == nullptr) {
     layer            = OkGui::addLayer(MCP_NOTICE_LAYER, MCP_NOTICE_ORDER);
     OkGuiText *built = new OkGuiText(MCP_NOTICE_TEXT);
-    built->setGridAnchor(OK_GUI_ANCHOR_TOP_LEFT);
+    built->setGridAnchor(OK_GUI_ANCHOR_TOP_RIGHT);
     built->setGridHeight(MCP_NOTICE_CELLS);
     built->setTextColor(MCP_NOTICE_R, MCP_NOTICE_G, MCP_NOTICE_B, 1.0f);
     layer->addItem(built);
@@ -63,8 +63,9 @@ void OkMcpNotice::update() {
     return;
   }
   line->setText(noticeText);
-  // Grid Y grows upwards, so from the top edge the line sits below zero.
-  line->setGridPosition(MCP_NOTICE_MARGIN + line->getGridWidth() * 0.5f,
+  // Grid axes keep the engine's (X+ right, Y+ up), so from the top right
+  // corner the line sits at negative X and negative Y.
+  line->setGridPosition(-(MCP_NOTICE_MARGIN + line->getGridWidth() * 0.5f),
                         -(MCP_NOTICE_MARGIN + MCP_NOTICE_CELLS * 0.5f));
 }
 

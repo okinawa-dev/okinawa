@@ -59,7 +59,7 @@ namespace {
 }  // namespace
 
 TEST_CASE("Without a draining loop, work runs inline", "[mcp-loop]") {
-  OkMcp::setLoopActive(false);
+  OkMcp::resetLoop();
   runs = 0;
   REQUIRE(OkMcp::runOnLoop(countRun, 0.1));
   REQUIRE(runs == 1);
@@ -72,7 +72,7 @@ TEST_CASE("Work that times out before it starts never runs", "[mcp-loop]") {
   REQUIRE_FALSE(OkMcp::runOnLoop(countRun, 0.05));
   OkMcp::drainLoop();  // the late frame finds it cancelled
   REQUIRE(runs == 0);
-  OkMcp::setLoopActive(false);
+  OkMcp::resetLoop();
 }
 
 TEST_CASE("Work queued while the loop drains runs once", "[mcp-loop]") {
@@ -101,13 +101,13 @@ TEST_CASE("Work queued while the loop drains runs once", "[mcp-loop]") {
   }
   stop = true;
   loop.join();
-  OkMcp::setLoopActive(false);
+  OkMcp::resetLoop();
 }
 
 TEST_CASE("Waiting for frames that never come times out", "[mcp-loop]") {
   OkMcp::setLoopActive(true);
   REQUIRE_FALSE(OkMcp::waitFrames(1, 0.05));
-  OkMcp::setLoopActive(false);
+  OkMcp::resetLoop();
 }
 
 TEST_CASE("A queued call of a tool unregistered before it ran does not run",
@@ -149,7 +149,7 @@ TEST_CASE("A queued call of a tool unregistered before it ran does not run",
           std::string::npos);
   REQUIRE(answer.find("\"isError\":true") != std::string::npos);
   OkMcp::clear();
-  OkMcp::setLoopActive(false);
+  OkMcp::resetLoop();
 }
 
 // A crash and TSan target: it asserts nothing about the answers by design,
@@ -157,7 +157,7 @@ TEST_CASE("A queued call of a tool unregistered before it ran does not run",
 // deadlock.
 TEST_CASE("Calls and listings survive tools coming and going", "[mcp-loop]") {
   OkMcp::clear();
-  OkMcp::setLoopActive(false);
+  OkMcp::resetLoop();
   std::atomic<bool> stop(false);
   std::thread       reader([&stop]() {
     do {
@@ -197,7 +197,7 @@ namespace {
 }  // namespace
 
 TEST_CASE("Work that throws reaches its caller on either path", "[mcp-loop]") {
-  OkMcp::setLoopActive(false);
+  OkMcp::resetLoop();
   bool inlineThrew = false;
   try {
     OkMcp::runOnLoop(throwBoom, 0.1);
@@ -225,7 +225,7 @@ TEST_CASE("Work that throws reaches its caller on either path", "[mcp-loop]") {
   }
   stop = true;
   loop.join();
-  OkMcp::setLoopActive(false);
+  OkMcp::resetLoop();
   REQUIRE(other == "");
   REQUIRE(threw);
 }
@@ -250,7 +250,7 @@ TEST_CASE("The loop thread is known before its first frame", "[mcp-loop]") {
     REQUIRE_FALSE(OkMcp::runOnLoop(countRun, 0.02));
     REQUIRE(runs == 1);
   }
-  OkMcp::setLoopActive(false);
+  OkMcp::resetLoop();
 }
 
 TEST_CASE("Stopping the loop releases queued calls", "[mcp-loop]") {
@@ -268,6 +268,7 @@ TEST_CASE("Stopping the loop releases queued calls", "[mcp-loop]") {
   REQUIRE(runs == 0);
   REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
   OkMcp::drainLoop();  // a late frame finds nothing to run
+  OkMcp::resetLoop();
   REQUIRE(runs == 0);
 }
 
@@ -280,6 +281,7 @@ TEST_CASE("Stopping the loop ends a wait for frames", "[mcp-loop]") {
   bool        waiting = waitFrameWaiters(1);
   OkMcp::setLoopActive(false);
   waiter.join();
+  OkMcp::resetLoop();
   REQUIRE(waiting);
   REQUIRE_FALSE(answer);
   REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
@@ -297,7 +299,7 @@ TEST_CASE("Odd waits answer at once", "[mcp-loop]") {
   REQUIRE_FALSE(OkMcp::waitFrames(1, std::nan("")));
   REQUIRE(std::chrono::steady_clock::now() - start <
           std::chrono::milliseconds(500));
-  OkMcp::setLoopActive(false);
+  OkMcp::resetLoop();
   REQUIRE(runs == 0);
 }
 
@@ -355,10 +357,61 @@ TEST_CASE("Dispatch survives a LOOP tool coming and going", "[mcp-loop]") {
   }
   stopLoop = true;
   loop.join();
-  OkMcp::setLoopActive(false);
+  OkMcp::resetLoop();
   OkMcp::clear();
   REQUIRE(refused == 0);
   INFO("first unexpected answer: " << firstUnexpected);
   REQUIRE(unexpected == 0);
   REQUIRE(answers >= 4);  // every caller answered at least once
+}
+
+TEST_CASE("A stopped loop refuses work from other threads at once",
+          "[mcp-loop]") {
+  OkMcp::resetLoop();
+  OkMcp::setLoopActive(true);
+  OkMcp::setLoopActive(false);
+  runs = 0;
+  std::chrono::steady_clock::time_point start =
+      std::chrono::steady_clock::now();
+  bool answer = true;
+  // From a thread that is not the loop's: nothing would ever drain it, and
+  // running it inline would run it on the wrong thread.
+  std::thread caller([&answer]() { answer = OkMcp::runOnLoop(countRun, 5.0); });
+  caller.join();
+  bool frames = OkMcp::waitFrames(1, 5.0);
+  bool quick =
+      std::chrono::steady_clock::now() - start < std::chrono::milliseconds(500);
+  OkMcp::resetLoop();
+  REQUIRE_FALSE(answer);
+  REQUIRE_FALSE(frames);
+  REQUIRE(quick);
+  REQUIRE(runs == 0);
+}
+
+TEST_CASE("A stopped loop still runs work asked for on the loop thread",
+          "[mcp-loop]") {
+  OkMcp::resetLoop();
+  OkMcp::setLoopActive(true);
+  OkMcp::setLoopThread();
+  OkMcp::setLoopActive(false);
+  runs        = 0;
+  bool answer = OkMcp::runOnLoop(countRun, 0.05);
+  OkMcp::resetLoop();
+  REQUIRE(answer);
+  REQUIRE(runs == 1);
+}
+
+TEST_CASE("Resetting a stopped loop runs work inline again", "[mcp-loop]") {
+  OkMcp::resetLoop();
+  OkMcp::setLoopActive(true);
+  OkMcp::setLoopActive(false);
+  OkMcp::resetLoop();
+  runs               = 0;
+  bool        answer = true;
+  std::thread caller(
+      [&answer]() { answer = OkMcp::runOnLoop(countRun, 0.05); });
+  caller.join();
+  REQUIRE(answer);
+  REQUIRE(runs == 1);
+  REQUIRE(OkMcp::waitFrames(1, 0.05));  // no loop: nothing to wait for
 }

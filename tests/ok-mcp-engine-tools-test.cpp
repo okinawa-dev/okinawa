@@ -23,6 +23,7 @@ namespace {
     EngineGuard() {
       OkJobs::shutdown();
       OkJobs::reopen();
+      OkMcp::resetLoop();
       OkMcp::clear();
       OkMcp::registerEngineTools();
     }

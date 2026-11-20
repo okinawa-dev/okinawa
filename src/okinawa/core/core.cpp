@@ -14,6 +14,7 @@
 #include "../lighting/skybox.hpp"
 #include "../math/frustum.hpp"
 #include "../mcp/mcp-config.hpp"  // resolves OKINAWA_WITH_MCP (NDEBUG / force)
+#include "../mcp/mcp-tools.hpp"   // the loop queue, compiled in every build
 #include "../render/postprocess.hpp"
 #include "../shaders/shaders.hpp"
 #include "../utils/assets.hpp"
@@ -27,7 +28,6 @@
 #include "scene/scene.hpp"
 #ifdef OKINAWA_WITH_MCP
 #include "../mcp/mcp-server.hpp"
-#include "../mcp/mcp-tools.hpp"
 #endif
 #include <algorithm>
 #include <chrono>
@@ -280,17 +280,27 @@ void OkCore::askForExit() {
 void OkCore::exit() {
   OkLogger::info("Core", "Exiting engine...");
 
-  // Jobs first: their work may still ask the loop or other subsystems for
+  // The loop goes first: no frame will be drawn again, so nothing waits
+  // for one. Stopping it cancels every call queued for the loop and makes
+  // the registry refuse loop work from any other thread, instead of running
+  // it there while the engine is torn down. The trade-off: a job or a
+  // request that needs one more loop call to finish now fails instead of
+  // finishing; at exit there is no frame to run it in anyway. This thread
+  // is named first, so engine code on it still runs its loop work inline.
+  OkMcp::setLoopThread();
+  OkMcp::setLoopActive(false);
+
+  // Jobs next: their work may still ask the loop or other subsystems for
   // something, so every job is cancelled and has returned before anything
   // it could reach is torn down.
   OkJobs::shutdown();
 
 #ifdef OKINAWA_WITH_MCP
   // Then the MCP server, while everything its tools reach is still alive.
-  // Stopping it cancels the calls waiting for a frame that will not come,
-  // refuses any more loop work, and joins its thread, so no request is
-  // still inside the engine when the rest is torn down below. After the
-  // jobs, because a request may be waiting for one of them to finish.
+  // Its loop work is already refused; deleting it stops it and joins its
+  // thread, so no request is still inside the engine when the rest is torn
+  // down below. After the jobs, because a request may be waiting for one
+  // of them to finish.
   delete _mcpServer;
   _mcpServer = nullptr;
 #endif
@@ -336,6 +346,10 @@ void OkCore::exit() {
 
   // Finally terminate GLFW
   glfwTerminate();
+
+  // Nothing is left that could reach the loop: back to its first state,
+  // so an engine initialised again starts as a fresh one would.
+  OkMcp::resetLoop();
 
   OkLogger::info("Core", "Engine exited successfully");
 }
