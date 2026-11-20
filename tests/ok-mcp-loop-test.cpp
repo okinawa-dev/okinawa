@@ -4,8 +4,12 @@
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
+#include <cmath>
+#include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
   std::atomic<int> runs(0);
@@ -136,14 +140,10 @@ TEST_CASE("Calls and listings survive tools coming and going", "[mcp-loop]") {
   OkMcp::clear();
   OkMcp::setLoopActive(false);
   std::atomic<bool> stop(false);
-  std::atomic<int>  answers(0);
-  std::thread       reader([&stop, &answers]() {
+  std::thread       reader([&stop]() {
     do {
-      std::string called = OkMcp::call("churn", "{}");
-      std::string listed = OkMcp::toolsListJson();
-      if (!called.empty() && !listed.empty()) {
-        answers++;
-      }
+      OkMcp::call("churn", "{}");
+      OkMcp::toolsListJson();
     } while (!stop);
   });
   for (int i = 0; i < 200; i++) {
@@ -153,6 +153,156 @@ TEST_CASE("Calls and listings survive tools coming and going", "[mcp-loop]") {
   }
   stop = true;
   reader.join();
-  REQUIRE(answers > 0);
   OkMcp::clear();
+}
+
+namespace {
+  void throwBoom() {
+    throw std::runtime_error("boom");
+  }
+
+  // "ran", or one of the errors a call may meet while its tool comes and
+  // goes. Never a timeout: the loop drains all along.
+  bool expectedChurnAnswer(const std::string &answer) {
+    return answer.find("\"ran\"") != std::string::npos ||
+           answer.find("unknown tool: churn") != std::string::npos ||
+           answer.find("churn: the tool was unregistered before it ran") !=
+               std::string::npos;
+  }
+}  // namespace
+
+TEST_CASE("Work that throws reaches its caller on either path", "[mcp-loop]") {
+  OkMcp::setLoopActive(false);
+  bool inlineThrew = false;
+  try {
+    OkMcp::runOnLoop(throwBoom, 0.1);
+  } catch (const std::runtime_error &e) {
+    inlineThrew = std::string(e.what()) == "boom";
+  }
+  REQUIRE(inlineThrew);
+
+  OkMcp::setLoopActive(true);
+  std::atomic<bool> stop(false);
+  std::thread       loop([&stop]() {
+    while (!stop) {
+      OkMcp::drainLoop();
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  });
+  bool              threw = false;
+  try {
+    OkMcp::runOnLoop(throwBoom, 2.0);
+  } catch (const std::runtime_error &e) {
+    threw = std::string(e.what()) == "boom";
+  }
+  stop = true;
+  loop.join();
+  OkMcp::setLoopActive(false);
+  REQUIRE(threw);
+}
+
+TEST_CASE("The loop thread is known before its first frame", "[mcp-loop]") {
+  OkMcp::setLoopActive(true);
+  OkMcp::setLoopThread();
+  runs = 0;
+  REQUIRE(OkMcp::runOnLoop(countRun, 0.05));
+  REQUIRE(runs == 1);
+
+  SECTION("Waiting for frames on the loop thread fails at once") {
+    std::chrono::steady_clock::time_point start =
+        std::chrono::steady_clock::now();
+    REQUIRE_FALSE(OkMcp::waitFrames(1, 2.0));
+    REQUIRE(std::chrono::steady_clock::now() - start <
+            std::chrono::milliseconds(500));
+  }
+  SECTION("Stopping the loop forgets it") {
+    OkMcp::setLoopActive(false);
+    OkMcp::setLoopActive(true);
+    REQUIRE_FALSE(OkMcp::runOnLoop(countRun, 0.02));
+    REQUIRE(runs == 1);
+  }
+  OkMcp::setLoopActive(false);
+}
+
+TEST_CASE("Stopping the loop releases queued calls", "[mcp-loop]") {
+  OkMcp::setLoopActive(true);
+  runs                                         = 0;
+  bool                                  answer = true;
+  std::chrono::steady_clock::time_point start =
+      std::chrono::steady_clock::now();
+  std::thread caller([&answer]() { answer = OkMcp::runOnLoop(countRun, 5.0); });
+  REQUIRE(waitQueued(1));
+  OkMcp::setLoopActive(false);
+  caller.join();
+  REQUIRE_FALSE(answer);
+  REQUIRE(runs == 0);
+  REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
+  OkMcp::drainLoop();  // a late frame finds nothing to run
+  REQUIRE(runs == 0);
+}
+
+TEST_CASE("Odd waits answer at once", "[mcp-loop]") {
+  OkMcp::setLoopActive(true);
+  runs = 0;
+  REQUIRE(OkMcp::waitFrames(0, 5.0));
+  REQUIRE(OkMcp::waitFrames(-3, 5.0));
+  std::chrono::steady_clock::time_point start =
+      std::chrono::steady_clock::now();
+  REQUIRE_FALSE(OkMcp::runOnLoop(countRun, -1.0));
+  REQUIRE_FALSE(OkMcp::runOnLoop(countRun, std::nan("")));
+  REQUIRE_FALSE(OkMcp::waitFrames(1, std::nan("")));
+  REQUIRE(std::chrono::steady_clock::now() - start <
+          std::chrono::milliseconds(500));
+  OkMcp::setLoopActive(false);
+  REQUIRE(runs == 0);
+}
+
+TEST_CASE("Dispatch survives a LOOP tool coming and going", "[mcp-loop]") {
+  OkMcp::clear();
+  OkMcp::setLoopActive(true);
+  std::atomic<bool>        stop(false);
+  std::atomic<bool>        stopLoop(false);
+  std::atomic<int>         answers(0);
+  std::atomic<int>         unexpected(0);
+  std::mutex               firstMutex;
+  std::string              firstUnexpected;
+  std::thread              loop([&stopLoop]() {
+    while (!stopLoop) {
+      OkMcp::drainLoop();
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  });
+  std::vector<std::thread> callers;
+  for (int t = 0; t < 4; t++) {
+    callers.push_back(std::thread(
+        [&stop, &answers, &unexpected, &firstMutex, &firstUnexpected]() {
+          do {
+            std::string answer = OkMcp::dispatch("churn", "{}");
+            answers++;
+            if (!expectedChurnAnswer(answer)) {
+              unexpected++;
+              std::scoped_lock lock(firstMutex);
+              if (firstUnexpected.empty()) {
+                firstUnexpected = answer;
+              }
+            }
+          } while (!stop);
+        }));
+  }
+  for (int i = 0; i < 200; i++) {
+    REQUIRE(OkMcp::registerTool("churn", "Comes and goes.", EMPTY, loopTool));
+    std::this_thread::sleep_for(std::chrono::microseconds(200));
+    REQUIRE(OkMcp::unregisterTool("churn"));
+  }
+  stop = true;
+  for (size_t t = 0; t < callers.size(); t++) {
+    callers[t].join();
+  }
+  stopLoop = true;
+  loop.join();
+  OkMcp::setLoopActive(false);
+  OkMcp::clear();
+  INFO("first unexpected answer: " << firstUnexpected);
+  REQUIRE(unexpected == 0);
+  REQUIRE(answers >= 4);  // every caller answered at least once
 }

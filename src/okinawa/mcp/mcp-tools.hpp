@@ -113,7 +113,9 @@ public:
                            OkMcpThread         thread = OkMcpThread::LOOP);
   // A LOOP call queued before the tool was unregistered (or unregistered
   // and registered again) does not run its handler; it answers an error.
-  // A REQUEST handler, or a LOOP handler already running, may still be
+  // The check is made when the call starts on the loop thread, so an
+  // unregister that races that start may come too late to stop it. A
+  // REQUEST handler, or a LOOP handler already running, may still be
   // running when this returns.
   static bool                     unregisterTool(const std::string &name);
   static bool                     hasTool(const std::string &name);
@@ -142,18 +144,29 @@ public:
   static std::string dispatch(const std::string &name,
                               const std::string &argumentsJson);
 
-  // Runs work on the loop thread and waits for it. Runs it inline when no
-  // loop is draining the queue or when already on the loop thread. A call
-  // not started within timeoutSeconds is cancelled and never runs; the
-  // answer is then false. A call that started is waited for to the end.
+  // Runs work on the loop thread and waits for it. Runs it inline when the
+  // loop is not active or when already on the loop thread. A call not
+  // started within timeoutSeconds (NaN or negative: none; at most an hour)
+  // is cancelled and never runs; the answer is then false, as it is when
+  // the loop stops first. A call that started is waited for to the end,
+  // and what it throws is rethrown here, as it would be inline.
   static bool runOnLoop(const std::function<void()> &work,
                         double timeoutSeconds = LOOP_WAIT_SECONDS);
   // The engine loop calls this once a frame, before the swap.
   static void drainLoop();
-  // Also forgets which thread drained last; the next drainLoop names it.
-  static void          setLoopActive(bool active);
+  // Turning the loop off forgets the loop thread and cancels every call
+  // still waiting to start (their runOnLoop answers false), so no caller
+  // waits at shutdown. Turning it on keeps a thread named by setLoopThread.
+  static void setLoopActive(bool active);
+  // Names the calling thread as the loop thread, so runOnLoop from it runs
+  // inline even before its first drainLoop. Call from the thread that will
+  // drain, before the first frame (OkCore does when the server is enabled).
+  // Each drainLoop while the loop is active names its thread again.
+  static void          setLoopThread();
   static unsigned long frameCount();
-  // True when `frames` frames have been drained after the call.
+  // True when `frames` frames have been drained after the call, at once
+  // when frames <= 0 or the loop is not active. False at once on the loop
+  // thread, which would wait for frames only it can draw.
   static bool waitFrames(int frames, double timeoutSeconds);
 
   // The tools that need no HTTP: view_target, get_log, jobs, wait_frames.

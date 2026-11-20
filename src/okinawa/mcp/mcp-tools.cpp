@@ -11,6 +11,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <deque>
+#include <exception>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -274,8 +275,13 @@ namespace {
     return list;
   }
 
-  // Counts registrations under the registry lock; never reused.
-  unsigned long lastGeneration = 0;
+  // The next registration's generation; call under the registry lock.
+  // Never reused.
+  unsigned long nextGeneration() {
+    static unsigned long last = 0;
+    last++;
+    return last;
+  }
 
   // "" for an object with object "properties" whose values are objects,
   // and a "required" (if any) that lists only declared names; otherwise
@@ -331,9 +337,8 @@ namespace {
         !schemaProblem(entry.schema).empty()) {
       return false;
     }
-    lastGeneration++;
     registeredTools().push_back(entry);
-    registeredTools().back().generation = lastGeneration;
+    registeredTools().back().generation = nextGeneration();
     return true;
   }
 
@@ -537,6 +542,7 @@ bool OkMcp::registerTool(const std::string  &name,
   entry.schema      = json::parse(inputSchemaJson, nullptr, false);
   entry.handler     = handler;
   entry.thread      = thread;
+  entry.generation  = 0;
   if (entry.schema.is_discarded() || !handler) {
     return false;
   }
@@ -553,6 +559,7 @@ bool okMcpRegisterRawTool(const std::string     &name,
   entry.schema      = inputSchema;
   entry.rawHandler  = handler;
   entry.thread      = thread;
+  entry.generation  = 0;
   if (!handler) {
     return false;
   }
@@ -695,10 +702,11 @@ void OkMcp::clear() {
 
 namespace {
 
-  // QUEUED -> RUNNING -> DONE, or QUEUED -> CANCELLED. The waiter and the
-  // drainer both move it under the item's mutex, so a call is either
-  // cancelled before it starts or run to the end -- never answered as a
-  // timeout and then run anyway, which is what the old queue did.
+  // QUEUED -> RUNNING -> DONE, or QUEUED -> CANCELLED. The waiter, the
+  // drainer and setLoopActive(false) move it under the item's mutex, so a
+  // call is either cancelled before it starts or run to the end -- never
+  // answered as a timeout and then run anyway, which is what the old queue
+  // did.
   enum LoopState {
     LOOP_QUEUED,
     LOOP_RUNNING,
@@ -711,88 +719,159 @@ namespace {
     std::mutex              mutex;
     std::condition_variable changed;
     LoopState               state;
+    std::exception_ptr      failure;  // what the work threw, if anything
   };
 
   typedef std::deque<std::shared_ptr<LoopItem>> LoopQueue;
 
-  // Guards loopQueue() and loopThread().
-  std::mutex &queueMutex() {
-    static std::mutex m;
-    return m;
+  // The queue and who drains it. Lock order: mutex, then an item's mutex.
+  struct LoopShared {
+    std::mutex      mutex;
+    LoopQueue       queue;
+    std::thread::id thread;  // set by setLoopThread or the last drain
+    bool            active;
+  };
+
+  struct FrameClock {
+    std::mutex              mutex;
+    std::condition_variable drawn;
+    unsigned long           count;
+  };
+
+  // Function-local statics, like the registry's.
+  LoopShared &loopShared() {
+    static LoopShared shared = {};
+    return shared;
   }
 
-  LoopQueue &loopQueue() {
-    static LoopQueue q;
-    return q;
+  FrameClock &frameClock() {
+    static FrameClock clock = {};
+    return clock;
   }
 
-  // The thread that last drained the queue.
-  std::thread::id &loopThread() {
-    static std::thread::id id;
-    return id;
-  }
+  const double MAX_WAIT_SECONDS = 3600.0;
 
-  std::atomic<bool>       loopActive(false);
-  std::mutex              frameMutex;
-  std::condition_variable frameDrawn;
-  unsigned long           frames = 0;
-
+  // NaN and negative waits are no wait; long ones stop at an hour.
   std::chrono::milliseconds toMs(double seconds) {
+    if (!(seconds > 0.0)) {
+      return std::chrono::milliseconds(0);
+    }
+    if (seconds > MAX_WAIT_SECONDS) {
+      seconds = MAX_WAIT_SECONDS;
+    }
     return std::chrono::milliseconds(static_cast<long>(seconds * 1000.0));
   }
 
+  bool loopIsActive() {
+    LoopShared      &shared = loopShared();
+    std::scoped_lock lock(shared.mutex);
+    return shared.active;
+  }
+
   bool onLoopThread() {
-    std::scoped_lock lock(queueMutex());
-    return std::this_thread::get_id() == loopThread();
+    LoopShared      &shared = loopShared();
+    std::scoped_lock lock(shared.mutex);
+    return std::this_thread::get_id() == shared.thread;
+  }
+
+  // Calls still waiting to start in `queue`.
+  size_t countQueued(const LoopQueue &queue) {
+    size_t queued = 0;
+    for (size_t i = 0; i < queue.size(); i++) {
+      std::scoped_lock lock(queue[i]->mutex);
+      if (queue[i]->state == LOOP_QUEUED) {
+        queued++;
+      }
+    }
+    return queued;
   }
 
 }  // namespace
 
 size_t okMcpLoopPending() {
-  std::scoped_lock lock(queueMutex());
-  return loopQueue().size();
+  LoopShared      &shared = loopShared();
+  std::scoped_lock lock(shared.mutex);
+  return countQueued(shared.queue);
 }
 
 void OkMcp::setLoopActive(bool active) {
-  std::scoped_lock lock(queueMutex());
-  // The next drain names the loop thread again.
-  loopThread() = std::thread::id();
-  loopActive   = active;
+  LoopShared &shared = loopShared();
+  LoopQueue   dropped;
+  {
+    std::scoped_lock lock(shared.mutex);
+    shared.active = active;
+    if (!active) {
+      shared.thread = std::thread::id();
+      dropped.swap(shared.queue);
+    }
+  }
+  // Nothing drains any more: release every call still waiting to start.
+  for (size_t i = 0; i < dropped.size(); i++) {
+    std::shared_ptr<LoopItem> item = dropped[i];
+    {
+      std::scoped_lock lock(item->mutex);
+      if (item->state != LOOP_QUEUED) {
+        continue;
+      }
+      item->state = LOOP_CANCELLED;
+    }
+    item->changed.notify_all();
+  }
+}
+
+void OkMcp::setLoopThread() {
+  LoopShared      &shared = loopShared();
+  std::scoped_lock lock(shared.mutex);
+  shared.thread = std::this_thread::get_id();
 }
 
 bool OkMcp::runOnLoop(const std::function<void()> &work,
                       double                       timeoutSeconds) {
-  if (!loopActive || onLoopThread()) {
-    work();
-    return true;
-  }
   std::shared_ptr<LoopItem> item(new LoopItem());
   item->work  = work;
   item->state = LOOP_QUEUED;
+  bool inlineRun;
   {
-    std::scoped_lock lock(queueMutex());
-    loopQueue().push_back(item);
+    // Decided and queued under one lock, so setLoopActive(false) cannot
+    // slip in between and leave this call queued with nobody to drain it.
+    LoopShared      &shared = loopShared();
+    std::scoped_lock lock(shared.mutex);
+    inlineRun = !shared.active || std::this_thread::get_id() == shared.thread;
+    if (!inlineRun) {
+      shared.queue.push_back(item);
+    }
   }
-  std::unique_lock<std::mutex> lock(item->mutex);
-  if (item->changed.wait_for(lock, toMs(timeoutSeconds),
-                             [item]() { return item->state == LOOP_DONE; })) {
+  if (inlineRun) {
+    work();
     return true;
   }
+  std::unique_lock<std::mutex> lock(item->mutex);
+  item->changed.wait_for(lock, toMs(timeoutSeconds), [item]() {
+    return item->state == LOOP_DONE || item->state == LOOP_CANCELLED;
+  });
   if (item->state == LOOP_QUEUED) {
     item->state = LOOP_CANCELLED;
+  }
+  if (item->state == LOOP_CANCELLED) {
     return false;
   }
   // Started: a frame cannot be stopped halfway, so wait for its end.
   item->changed.wait(lock, [item]() { return item->state == LOOP_DONE; });
+  if (item->failure) {
+    std::rethrow_exception(item->failure);
+  }
   return true;
 }
 
 void OkMcp::drainLoop() {
-  LoopQueue local;
+  LoopShared &shared = loopShared();
+  LoopQueue   local;
   {
-    std::scoped_lock lock(queueMutex());
-    loopThread() = std::this_thread::get_id();
-    local.swap(loopQueue());
+    std::scoped_lock lock(shared.mutex);
+    if (shared.active) {
+      shared.thread = std::this_thread::get_id();
+    }
+    local.swap(shared.queue);
   }
   for (size_t i = 0; i < local.size(); i++) {
     std::shared_ptr<LoopItem> item = local[i];
@@ -803,37 +882,47 @@ void OkMcp::drainLoop() {
       }
       item->state = LOOP_RUNNING;
     }
+    std::exception_ptr failure;
     try {
       item->work();
     } catch (...) {
-      // Handlers catch their own; this keeps a stray throw off the loop.
+      // Handed to the caller, as if the work had run inline.
+      failure = std::current_exception();
     }
     {
       std::scoped_lock lock(item->mutex);
-      item->state = LOOP_DONE;
+      item->failure = failure;
+      item->state   = LOOP_DONE;
     }
     item->changed.notify_all();
   }
+  FrameClock &clock = frameClock();
   {
-    std::scoped_lock lock(frameMutex);
-    frames++;
+    std::scoped_lock lock(clock.mutex);
+    clock.count++;
   }
-  frameDrawn.notify_all();
+  clock.drawn.notify_all();
 }
 
 unsigned long OkMcp::frameCount() {
-  std::scoped_lock lock(frameMutex);
-  return frames;
+  FrameClock      &clock = frameClock();
+  std::scoped_lock lock(clock.mutex);
+  return clock.count;
 }
 
 bool OkMcp::waitFrames(int count, double timeoutSeconds) {
-  if (!loopActive) {
+  if (count <= 0 || !loopIsActive()) {
     return true;
   }
-  std::unique_lock<std::mutex> lock(frameMutex);
-  unsigned long target = frames + static_cast<unsigned long>(count);
-  return frameDrawn.wait_for(lock, toMs(timeoutSeconds),
-                             [target]() { return frames >= target; });
+  if (onLoopThread()) {
+    return false;  // frames are drawn by this thread: they never come
+  }
+  FrameClock                  &clock = frameClock();
+  std::unique_lock<std::mutex> lock(clock.mutex);
+  unsigned long target = clock.count + static_cast<unsigned long>(count);
+  return clock.drawn.wait_for(lock, toMs(timeoutSeconds), [&clock, target]() {
+    return clock.count >= target;
+  });
 }
 
 std::string OkMcp::dispatch(const std::string &name,
