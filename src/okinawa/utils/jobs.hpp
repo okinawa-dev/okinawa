@@ -50,10 +50,11 @@ struct OkJobInfo {
  *
  * Work that returns without calling succeed() or fail() ends as
  * "cancelled" if a cancel was asked for, otherwise "succeeded" with the
- * summary "{}". An exception ends it as "failed" with its message. In
- * that case whatever the work captured is released before the end is
- * seen; work that ends itself with succeed() or fail() is seen to end at
- * that call, and releases its captures only once it returns.
+ * summary "{}". Work that throws without having called them ends as
+ * "failed" with the exception's message. For work that returns or throws
+ * without calling succeed() or fail(), whatever it captured is released
+ * before the end is seen. Work that does call succeed() or fail() is seen
+ * to end at that call, and releases its captures only once it returns.
  */
 class OkJobs {
 public:

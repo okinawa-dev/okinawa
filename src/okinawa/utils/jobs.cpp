@@ -47,10 +47,13 @@ namespace {
     std::map<int, JobEntry> jobs;
     int                     nextId;
     bool                    closed;
+    // Set once static teardown has begun: the logger may be gone.
+    bool tearingDown;
 
     JobRegistry() {
-      nextId = 1;
-      closed = false;
+      nextId      = 1;
+      closed      = false;
+      tearingDown = false;
     }
 
     // An application that leaves main without OkCore::exit would destroy
@@ -59,6 +62,10 @@ namespace {
     // already be gone. A destructor that throws during static teardown is
     // the same abort, so whatever shutdown runs into stops here.
     ~JobRegistry() {
+      {
+        std::scoped_lock lock(mutex);
+        tearingDown = true;
+      }
       try {
         shutdownRegistry(*this, false);
       } catch (...) {  // NOLINT(bugprone-empty-catch)
@@ -84,18 +91,26 @@ namespace {
 
   void runJob(std::shared_ptr<OkJobState>   state,
               std::shared_ptr<OkJobs::Work> work) {
-    OkJob job(state);
+    OkJob       job(state);
+    bool        threw = false;
+    std::string failure;
     try {
       (*work)(job);
     } catch (const std::exception &e) {
-      job.fail(e.what());
+      threw   = true;
+      failure = e.what();
     } catch (...) {
-      job.fail("unknown exception");
+      threw   = true;
+      failure = "unknown exception";
     }
     // The only owner of the work: start() moved it into this thread, and
     // std::thread moves its arguments into the call. Whatever the work
-    // captured is released here, before the end is signalled below.
+    // captured is released here, before a failure or the end is signalled
+    // below, so a waiter never wakes while the captures are still alive.
     work.reset();
+    if (threw) {
+      job.fail(failure);
+    }
     // The default summary and status are decided under one lock, so a waiter
     // woken by the end reads a complete result.
     std::scoped_lock lock(state->mutex);
@@ -289,6 +304,9 @@ int OkJobs::start(const std::string &name, const Work &work) {
     JobRegistry     &r = registry();
     std::scoped_lock lock(r.mutex);
     if (r.closed) {
+      if (r.tearingDown) {
+        return 0;
+      }
       OkLogger::error("Jobs",
                       "Refused to start '" + name + "': jobs were shut down");
       return 0;

@@ -256,3 +256,26 @@ TEST_CASE("A NaN or negative timeout does not wait", "[jobs]") {
   REQUIRE_FALSE(negEnded);
   REQUIRE(spent < 1.0);
 }
+
+TEST_CASE("What a throwing work captured is released before its failure "
+          "is seen",
+          "[jobs]") {
+  JobsGuard            guard;
+  std::shared_ptr<int> held(new int(7));
+  std::weak_ptr<int>   observed = held;
+  OkJobs::Work         work     = [held](OkJob             &/*job*/) {
+    (void)held;
+    throw std::runtime_error("broken");
+  };
+  held.reset();
+  int id       = OkJobs::start("capture-throw", work);
+  work         = nullptr;
+  bool ended   = OkJobs::wait(id, 2.0);
+  bool expired = observed.expired();
+  REQUIRE(ended);
+  REQUIRE(expired);
+  OkJobInfo info;
+  REQUIRE(OkJobs::get(id, info));
+  REQUIRE(info.status == "failed");
+  REQUIRE(info.error == "broken");
+}
