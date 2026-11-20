@@ -8,6 +8,10 @@
 
 #include "mcp-server.hpp"
 
+#include "mcp-image.hpp"
+#include "mcp-internal.hpp"
+#include "mcp-tools.hpp"
+
 #include "../avatar/avatar.hpp"
 #include "../config/config.hpp"
 #include "../core/core.hpp"  // OkCore + OpenGL / GLFW headers
@@ -27,19 +31,13 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 
-// The PNG writer is defined once, in mcp-image.cpp.
-#include "mcp-image.hpp"
-#include <stb_image_write.h>
-
-#include <cctype>
+#include <atomic>
 #include <chrono>
-#include <cstring>
-#include <deque>
+#include <climits>
+#include <cmath>
 #include <fstream>
 #include <functional>
-#include <future>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -56,10 +54,6 @@ namespace {
   const double kHalfTurnDeg = 180.0;
   // Bytes per mebibyte, for the resident-memory report.
   const double kBytesPerMiB = 1024.0 * 1024.0;
-  // How long a request waits for the render loop to pick it up. Long
-  // enough for a stalled frame, short enough that a wedged app answers
-  // instead of hanging the client.
-  const int kLoopWaitSeconds = 5;
   // Default hold for an injected key, and the milliseconds-per-second
   // divisor the durations are expressed in.
   const double kDefaultHoldMs = 120.0;
@@ -72,6 +66,9 @@ namespace {
   // Mean this far above the median means long frames are dragging it:
   // that is what a hitch looks like in a summary.
   const float kHitchRatio = 1.15f;
+  // The largest image view_frame hands an agent, as view_target does: an
+  // image that big is no use to read and costs a frame to build.
+  const double kMaxShownPixels = 16.0 * 1024.0 * 1024.0;
   // JSON-RPC 2.0 error codes and the HTTP status a notification gets.
   const int kJsonRpcParseError     = -32700;
   const int kJsonRpcMethodNotFound = -32601;
@@ -83,102 +80,20 @@ namespace {
   const char *const kServerName      = "okinawa";
   const char *const kServerVersion   = "0.1.0";
 
+  // Measured frame rate, written by drainCommands and read by get_state,
+  // both on the loop thread. Here rather than in the server because the
+  // tools are plain functions in the registry, not members.
+  double measuredFps = 0.0;
+
+  // True while a server is serving. The built-ins reach the engine only
+  // then: once the server stops, the loop is no longer active and the
+  // registry would run their loop work inline, on whatever thread asked,
+  // while the engine is being torn down. Set before the loop is turned
+  // off, so any work that does run inline afterwards sees it cleared.
+  std::atomic<bool> serving(false);
+
   double radToDeg(double r) {
     return r * kHalfTurnDeg / kPi;
-  }
-
-  // Standard base64 encoder (no external dependency).
-  std::string base64Encode(const std::vector<unsigned char> &data) {
-    static const std::string table =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    // Base64 packs three bytes into four six-bit symbols. The shifts pull
-    // each symbol out of the 24-bit group, most significant first.
-    const unsigned int kSixBits    = 0x3F;
-    const unsigned int kShiftByte0 = 16;
-    const unsigned int kShiftByte1 = 8;
-    const unsigned int kShiftSym0  = 18;
-    const unsigned int kShiftSym1  = 12;
-    const unsigned int kShiftSym2  = 6;
-    std::string        out;
-    out.reserve(((data.size() + 2) / 3) * 4);
-
-    size_t i = 0;
-    while (i + 2 < data.size()) {
-      unsigned int n =
-          (data[i] << kShiftByte0) | (data[i + 1] << kShiftByte1) | data[i + 2];
-      out.push_back(table[(n >> kShiftSym0) & kSixBits]);
-      out.push_back(table[(n >> kShiftSym1) & kSixBits]);
-      out.push_back(table[(n >> kShiftSym2) & kSixBits]);
-      out.push_back(table[n & kSixBits]);
-      i += 3;
-    }
-    size_t remaining = data.size() - i;
-    if (remaining == 1) {
-      unsigned int n = data[i] << kShiftByte0;
-      out.push_back(table[(n >> kShiftSym0) & kSixBits]);
-      out.push_back(table[(n >> kShiftSym1) & kSixBits]);
-      out.push_back('=');
-      out.push_back('=');
-    } else if (remaining == 2) {
-      unsigned int n = (data[i] << kShiftByte0) | (data[i + 1] << kShiftByte1);
-      out.push_back(table[(n >> kShiftSym0) & kSixBits]);
-      out.push_back(table[(n >> kShiftSym1) & kSixBits]);
-      out.push_back(table[(n >> kShiftSym2) & kSixBits]);
-      out.push_back('=');
-    }
-    return out;
-  }
-
-  void stbWriteToVector(void *context, void *data, int size) {
-    std::vector<unsigned char> *out =
-        static_cast<std::vector<unsigned char> *>(context);
-    unsigned char *bytes = static_cast<unsigned char *>(data);
-    out->insert(out->end(), bytes, bytes + size);
-  }
-
-  // Map a key name (e.g. "W", "space", "1", "up") to an OkKey.
-  OkKey okKeyFromName(const std::string &name) {
-    if (name.empty()) {
-      return OK_KEY_UNKNOWN;
-    }
-    std::string s;
-    for (size_t i = 0; i < name.size(); i++) {
-      s += static_cast<char>(std::toupper(static_cast<unsigned char>(name[i])));
-    }
-    if (s.size() == 1) {
-      char c = s[0];
-      if (c >= 'A' && c <= 'Z') {
-        return static_cast<OkKey>(OK_KEY_A + (c - 'A'));
-      }
-      if (c >= '0' && c <= '9') {
-        return static_cast<OkKey>(OK_KEY_0 + (c - '0'));
-      }
-    }
-    if (s == "SPACE")
-      return OK_KEY_SPACE;
-    if (s == "UP")
-      return OK_KEY_UP;
-    if (s == "DOWN")
-      return OK_KEY_DOWN;
-    if (s == "LEFT")
-      return OK_KEY_LEFT;
-    if (s == "RIGHT")
-      return OK_KEY_RIGHT;
-    if (s == "ESCAPE" || s == "ESC")
-      return OK_KEY_ESCAPE;
-    if (s == "ENTER" || s == "RETURN")
-      return OK_KEY_ENTER;
-    if (s == "TAB")
-      return OK_KEY_TAB;
-    if (s == "GRAVE" || s == "BACKTICK")
-      return OK_KEY_GRAVE_ACCENT;
-    if (s == "PERIOD" || s == ".")
-      return OK_KEY_PERIOD;
-    if (s == "MINUS" || s == "-")
-      return OK_KEY_MINUS;
-    if (s == "BACKSPACE")
-      return OK_KEY_BACKSPACE;
-    return OK_KEY_UNKNOWN;
   }
 
   // Resident set size in MB (macOS), or -1 if unavailable.
@@ -324,59 +239,93 @@ namespace {
     return json{{"content", json::array({image})}, {"isError", false}};
   }
 
-}  // namespace
+  // ---------------------------------------------------------------------------
+  // Reaching the loop
+  // ---------------------------------------------------------------------------
 
-// ---------------------------------------------------------------------------
-// Impl
-// ---------------------------------------------------------------------------
-
-struct OkMcpServer::Impl {
-  int                               port;
-  httplib::Server                   server;
-  std::thread                       thread;
-  std::mutex                        queueMutex;
-  std::deque<std::function<void()>> queue;
-
-  // Measured frame rate, updated each frame in drainCommands.
-  double lastFrameTime = 0.0;
-  double fps           = 0.0;
-
-  // Run fn on the engine loop thread (where the GL context lives) and return
-  // its JSON result. Blocks the calling (HTTP) thread until the next frame
-  // executes the work, or times out.
-  json runOnLoop(const std::function<json()> &fn) {
-    std::shared_ptr<std::promise<json>> promise =
-        std::make_shared<std::promise<json>>();
-    std::future<json> future = promise->get_future();
-    {
-      std::scoped_lock lock(queueMutex);
-      queue.emplace_back([promise, fn]() {
-        json result;
-        try {
-          result = fn();
-        } catch (...) {
-          result          = json::object();
-          result["error"] = "exception on loop thread";
-        }
-        promise->set_value(result);
-      });
-    }
-    if (future.wait_for(std::chrono::seconds(kLoopWaitSeconds)) !=
-        std::future_status::ready) {
+  /**
+   * @brief Runs fn on the engine loop thread (where the GL context lives)
+   *        through the registry's queue, and returns its JSON result.
+   *
+   * Every built-in runs on the request thread, because it waits or sleeps
+   * between loop calls of its own, and reaches the loop only through
+   * here. A call that timed out before it started never runs, and says
+   * so. What fn throws becomes an {"error"} answer on the loop side, so it
+   * never travels back up to the request thread as an exception.
+   */
+  json onLoop(const std::function<json()> &fn) {
+    std::shared_ptr<json> result(new json());
+    std::shared_ptr<bool> refused(new bool(false));
+    bool                  ran = OkMcp::runOnLoop([fn, result, refused]() {
+      if (!serving.load()) {
+        *refused = true;
+        return;
+      }
+      try {
+        *result = fn();
+      } catch (const std::exception &e) {
+        (*result) = json::object();
+        (*result)["error"] =
+            std::string("exception on loop thread: ") + e.what();
+      } catch (...) {
+        (*result)          = json::object();
+        (*result)["error"] = "exception on loop thread";
+      }
+    });
+    if (*refused || (!ran && !serving.load())) {
       json r;
-      r["error"] = "timed out (is the app rendering?)";
+      r["error"] = "the MCP server is not running; nothing was run";
       return r;
     }
-    return future.get();
+    if (!ran) {
+      json r;
+      r["error"] = "timed out before it started (is the app rendering?); it "
+                   "did not run";
+      return r;
+    }
+    return *result;
   }
 
-  // Capture the current framebuffer into a PNG byte buffer (on the loop
-  // thread). Returns true on success and fills width/height.
-  bool capturePng(const std::shared_ptr<std::vector<unsigned char>> &outPng,
-                  int &widthOut, int &heightOut) {
-    std::shared_ptr<std::pair<int, int>> wh =
-        std::make_shared<std::pair<int, int>>(0, 0);
-    json meta = runOnLoop([outPng, wh]() -> json {
+  // A crop of the frame, in framebuffer pixels from the top left.
+  struct FrameRegion {
+    bool has;
+    int  x;
+    int  y;
+    int  width;
+    int  height;
+  };
+
+  // A whole number of zero or more, read without overflow: larger than an
+  // int is clamped, which no frame is big enough to hold anyway.
+  bool readNonNegativeInt(const json &value, int &out) {
+    if (!value.is_number()) {
+      return false;
+    }
+    double d = value.get<double>();
+    if (!std::isfinite(d) || d < 0.0 || std::floor(d) != d) {
+      return false;
+    }
+    out = d > static_cast<double>(INT_MAX) ? INT_MAX : static_cast<int>(d);
+    return true;
+  }
+
+  /**
+   * @brief Capture the back buffer as a PNG, optionally cropped and shrunk.
+   *
+   * Only the read-back runs on the loop thread; the crop, the shrink and
+   * the encoding run here, on the request thread, so a capture costs the
+   * frame no more than the copy. maxPixels (0 for none) refuses an image
+   * larger than that, before it is encoded.
+   *
+   * @return false with why filled when nothing could be captured.
+   */
+  bool capturePng(std::vector<unsigned char> &png, int &widthOut,
+                  int &heightOut, const FrameRegion &region, int maxSide,
+                  double maxPixels, std::string &why) {
+    std::shared_ptr<std::vector<unsigned char>> px(
+        new std::vector<unsigned char>());
+    std::shared_ptr<std::pair<int, int>> wh(new std::pair<int, int>(0, 0));
+    json                                 meta = onLoop([px, wh]() -> json {
       GLFWwindow *window = OkCore::getWindow();
       if (window == nullptr) {
         return json{{"ok", false}};
@@ -387,45 +336,710 @@ struct OkMcpServer::Impl {
       if (width <= 0 || height <= 0) {
         return json{{"ok", false}};
       }
-      int                        stride = width * 4;
-      std::vector<unsigned char> pixels(static_cast<size_t>(stride) * height);
+      px->resize(static_cast<size_t>(width) * height * 4);
       glPixelStorei(GL_PACK_ALIGNMENT, 1);
       glReadBuffer(GL_BACK);
-      glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE,
-                   pixels.data());
+      glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, px->data());
       // OpenGL origin is bottom-left; PNG expects top-left, so flip rows.
-      std::vector<unsigned char> flipped(static_cast<size_t>(stride) * height);
-      for (int y = 0; y < height; y++) {
-        memcpy(&flipped[static_cast<size_t>(stride) * (height - 1 - y)],
-               &pixels[static_cast<size_t>(stride) * y], stride);
-      }
-      outPng->clear();
-      int rc = stbi_write_png_to_func(stbWriteToVector, outPng.get(), width,
-                                      height, 4, flipped.data(), stride);
-      if (rc == 0 || outPng->empty()) {
-        return json{{"ok", false}};
-      }
+      OkMcpImage::flipRows(*px, width, height);
       wh->first  = width;
       wh->second = height;
       return json{{"ok", true}};
     });
-    widthOut  = wh->first;
-    heightOut = wh->second;
-    return meta.value("ok", false);
+    if (!meta.value("ok", false)) {
+      why = meta.contains("error") && meta["error"].is_string()
+                ? meta["error"].get<std::string>()
+                : std::string("capture failed");
+      return false;
+    }
+    int width  = wh->first;
+    int height = wh->second;
+    if (region.has) {
+      std::vector<unsigned char> cut;
+      if (!OkMcpImage::crop(*px, width, height, region.x, region.y,
+                            region.width, region.height, cut)) {
+        why = "region is outside the " + std::to_string(width) + "x" +
+              std::to_string(height) + " frame";
+        return false;
+      }
+      px->swap(cut);
+      width  = region.width;
+      height = region.height;
+    }
+    int    longest = width > height ? width : height;
+    double factor  = (maxSide > 0 && longest > maxSide)
+                         ? static_cast<double>(maxSide) / longest
+                         : 1.0;
+    if (maxPixels > 0.0 && (width * factor) * (height * factor) > maxPixels) {
+      why = "a " + std::to_string(width) + "x" + std::to_string(height) +
+            " image is too large (limit 16 Mpx); use a smaller region or "
+            "max_size";
+      return false;
+    }
+    std::vector<unsigned char> shown;
+    OkMcpImage::fitInside(*px, width, height, maxSide, shown, widthOut,
+                          heightOut);
+    if (widthOut < 1 || heightOut < 1) {
+      why = "could not resize the capture";
+      return false;
+    }
+    if (!OkMcpImage::encodePng(shown, widthOut, heightOut, png)) {
+      why = "PNG encoding failed";
+      return false;
+    }
+    return true;
   }
 
-  // The catalogue of tools, for tools/list.
-  static json toolList() {
+  // ---------------------------------------------------------------------------
+  // Built-in tools
+  //
+  // Each one runs on the request thread with arguments the registry has
+  // already checked against its schema in toolList(): unknown arguments,
+  // required ones, types and enums are refused before it is called.
+  //
+  // Unknown arguments matter most. Before anything enforced the schemas'
+  // `additionalProperties: false`, an unknown argument was dropped and the
+  // tool went ahead with what was left, which looks like success: a
+  // `console` call with a misspelt argument became a `console` call with
+  // none, a request for the list of command names, so it returned a tidy
+  // list and the command never ran. It cost a session before anyone
+  // noticed the app was not doing as it was told.
+  // ---------------------------------------------------------------------------
+
+  json viewFrameTool(const json &args) {
+    FrameRegion region;
+    region.has    = args.contains("region");
+    region.x      = 0;
+    region.y      = 0;
+    region.width  = 0;
+    region.height = 0;
+    if (region.has) {
+      // The registry checks the region is an object, not what is in it.
+      const json &r         = args["region"];
+      const char *fields[4] = {"x", "y", "width", "height"};
+      int *slots[4] = {&region.x, &region.y, &region.width, &region.height};
+      for (int i = 0; i < 4; i++) {
+        if (!r.contains(fields[i]) ||
+            !readNonNegativeInt(r[fields[i]], *slots[i])) {
+          return errorResult(
+              std::string("view_frame: region needs a non-negative integer ") +
+              fields[i]);
+        }
+      }
+    }
+    int maxSize = 0;
+    if (args.contains("max_size") &&
+        !readNonNegativeInt(args["max_size"], maxSize)) {
+      return errorResult("view_frame: max_size must be 0 or more");
+    }
+    std::vector<unsigned char> png;
+    int                        w = 0;
+    int                        h = 0;
+    std::string                why;
+    if (!capturePng(png, w, h, region, maxSize, kMaxShownPixels, why)) {
+      return errorResult("view_frame: " + why);
+    }
+    return imageResult(OkMcpImage::base64(png));
+  }
+
+  json screenshotTool(const json &args) {
+    std::string path =
+        args.value("path", std::string("okinawa-screenshot.png"));
+    FrameRegion whole;
+    whole.has    = false;
+    whole.x      = 0;
+    whole.y      = 0;
+    whole.width  = 0;
+    whole.height = 0;
+    std::vector<unsigned char> png;
+    int                        w = 0;
+    int                        h = 0;
+    std::string                why;
+    // The whole frame at full size: this one is for a person to open.
+    if (!capturePng(png, w, h, whole, 0, 0.0, why)) {
+      return errorResult("screenshot: " + why);
+    }
+    std::ofstream out(path.c_str(), std::ios::binary);
+    if (!out) {
+      return errorResult("screenshot: cannot open file: " + path);
+    }
+    out.write(reinterpret_cast<const char *>(png.data()),
+              static_cast<std::streamsize>(png.size()));
+    out.close();
+    return textResult("wrote " + std::to_string(png.size()) + " bytes (" +
+                      std::to_string(w) + "x" + std::to_string(h) + ") to " +
+                      path);
+  }
+
+  json consoleTool(const json &args) {
+    if (!args.contains("line")) {
+      json r = onLoop([]() -> json {
+        std::vector<std::string> names = OkConsole::getCommandNames();
+        json                     list  = json::array();
+        for (size_t i = 0; i < names.size(); i++) {
+          list.push_back(names[i]);
+        }
+        return json{{"commands", list}};
+      });
+      return textResult(r.dump(2));
+    }
+    std::string line = args.value("line", std::string());
+    json        r    = onLoop([line]() -> json {
+      // The count of lines ever printed brackets the command's own
+      // answer; the scrollback is trimmed, so line indices would not.
+      unsigned long before = OkConsole::getPrintedCount();
+      OkConsole::execute(line);
+      unsigned long produced = OkConsole::getPrintedCount() - before;
+      // The first of those lines is the echoed "> line", not output.
+      std::vector<std::string> tail =
+          OkConsole::getOutputTail(static_cast<int>(produced));
+      json out = json::array();
+      for (size_t i = 1; i < tail.size(); i++) {
+        out.push_back(tail[i]);
+      }
+      return json{{"line", line}, {"output", out}};
+    });
+    return textResult(r.dump(2));
+  }
+
+  json mouseTool(const json &args) {
+    // THE FRAME EVERYTHING IS IN.
+    //
+    // The numbers arrive in the pixels `get_state` reports and a
+    // screenshot is made of -- the framebuffer -- and an interface
+    // is laid out in the window's own, which on a screen with more
+    // pixels than points is half as many. Converted here, once, so
+    // that a place read off an image can be handed back without the
+    // caller knowing anything about the display it was drawn on.
+    double toLogical = onLoop([]() -> json {
+                         GLFWwindow *win = OkCore::getWindow();
+                         int         fbW = 0;
+                         int         fbH = 0;
+                         int         wW  = 0;
+                         int         wH  = 0;
+                         if (win != nullptr) {
+                           glfwGetFramebufferSize(win, &fbW, &fbH);
+                           glfwGetWindowSize(win, &wW, &wH);
+                         }
+                         json out;
+                         out["scale"] =
+                             (fbW > 0) ? static_cast<double>(wW) / fbW : 1.0;
+                         return out;
+                       }).value("scale", 1.0);
+    // Read here, on the request thread, and handed over as plain
+    // values: what runs on the loop must not be holding a json.
+    std::string action  = args.value("action", std::string());
+    std::string button  = args.value("button", std::string("left"));
+    int         which   = button == "right" ? 1 : (button == "middle" ? 2 : 0);
+    bool        haveXY  = args.contains("x") && args.contains("y");
+    double      x       = args.value("x", 0.0) * toLogical;
+    double      y       = args.value("y", 0.0) * toLogical;
+    double      dx      = args.value("dx", 0.0) * toLogical;
+    double      dy      = args.value("dy", 0.0) * toLogical;
+    double      toX     = args.value("to_x", 0.0) * toLogical;
+    double      toY     = args.value("to_y", 0.0) * toLogical;
+    double      notches = args.value("notches", 0.0);
+    int         steps   = static_cast<int>(args.value("steps", 12.0));
+    if (steps < 1) {
+      steps = 1;
+    }
+
+    if (action == "move") {
+      onLoop([haveXY, x, y, dx, dy]() -> json {
+        OkInput *input = OkCore::getInput();
+        if (haveXY) {
+          input->injectPointerTo(x, y);
+        } else {
+          input->injectPointerBy(dx, dy);
+        }
+        return json::object();
+      });
+    } else if (action == "down" || action == "up") {
+      bool down = action == "down";
+      onLoop([which, down, haveXY, x, y]() -> json {
+        OkInput *input = OkCore::getInput();
+        if (haveXY) {
+          input->injectPointerTo(x, y);
+        }
+        input->injectPointerButton(which, down);
+        return json::object();
+      });
+    } else if (action == "click") {
+      // Down and up, a frame apart: an interface that never sees the
+      // button held does not see a click at all.
+      onLoop([which, haveXY, x, y]() -> json {
+        OkInput *input = OkCore::getInput();
+        if (haveXY) {
+          input->injectPointerTo(x, y);
+        }
+        input->injectPointerButton(which, true);
+        return json::object();
+      });
+      std::this_thread::sleep_for(std::chrono::milliseconds(kClickHoldMs));
+      onLoop([which]() -> json {
+        OkCore::getInput()->injectPointerButton(which, false);
+        return json::object();
+      });
+    } else if (action == "drag") {
+      // In steps, with the button held: a drag delivered in one jump
+      // is a gesture whose middle nothing sees, and half of what an
+      // interface does with a drag is done while it is happening.
+      onLoop([which, haveXY, x, y]() -> json {
+        OkInput *input = OkCore::getInput();
+        if (haveXY) {
+          input->injectPointerTo(x, y);
+        }
+        input->injectPointerButton(which, true);
+        return json::object();
+      });
+      for (int i = 1; i <= steps; i++) {
+        double f  = static_cast<double>(i) / steps;
+        double px = x + (toX - x) * f;
+        double py = y + (toY - y) * f;
+        onLoop([px, py]() -> json {
+          OkCore::getInput()->injectPointerTo(px, py);
+          return json::object();
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(kDragStepMs));
+      }
+      onLoop([which]() -> json {
+        OkCore::getInput()->injectPointerButton(which, false);
+        return json::object();
+      });
+    } else if (action == "wheel") {
+      onLoop([notches, haveXY, x, y]() -> json {
+        OkInput *input = OkCore::getInput();
+        if (haveXY) {
+          input->injectPointerTo(x, y);
+        }
+        input->injectPointerWheel(notches);
+        return json::object();
+      });
+    } else {
+      return errorResult("unknown mouse action: " + action);
+    }
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(kPoseSettleMs));
+    json where = onLoop([toLogical]() -> json {
+      double px = 0.0;
+      double py = 0.0;
+      OkCore::getInput()->injectedPointer(&px, &py);
+      json at;
+      at["x"] = toLogical > 0.0 ? px / toLogical : px;
+      at["y"] = toLogical > 0.0 ? py / toLogical : py;
+      return at;
+    });
+    return textResult(action + " done, pointer at " + where.dump());
+  }
+
+  // What press_key and press_keys share: hold the named keys, and the
+  // modifiers with them, for duration_ms, then report the camera pose.
+  json pressKeysBody(const std::vector<std::string> &names, const json &args) {
+    std::vector<OkKey> keys;
+    for (size_t i = 0; i < names.size(); i++) {
+      OkKey key = OkKeys::fromName(names[i]);
+      if (key == OK_KEY_UNKNOWN) {
+        return errorResult("unknown key: " + names[i]);
+      }
+      keys.push_back(key);
+    }
+    // The registry has checked every modifier is one of the four names,
+    // and OkKeys knows each of them as its left-hand key.
+    std::vector<OkKey> mods;
+    if (args.contains("modifiers")) {
+      for (size_t i = 0; i < args["modifiers"].size(); i++) {
+        mods.push_back(
+            OkKeys::fromName(args["modifiers"][i].get<std::string>()));
+      }
+    }
+    double durationMs = args.value("duration_ms", kDefaultHoldMs);
+    double seconds    = durationMs / kMsPerSecond;
+    onLoop([keys, mods, seconds]() -> json {
+      OkInput *input = OkCore::getInput();
+      // Modifiers first, so they are already down when the keys arrive,
+      // and held for as long as the keys are.
+      for (size_t i = 0; i < mods.size(); i++) {
+        input->injectKey(mods[i], seconds);
+      }
+      for (size_t i = 0; i < keys.size(); i++) {
+        input->injectKey(keys[i], seconds);
+      }
+      return json::object();
+    });
+    // Let the loop apply the held keys over its frames, then read the pose.
+    std::this_thread::sleep_for(std::chrono::milliseconds(
+        static_cast<long>(durationMs) + kPoseSettleMs));
+    json pose = onLoop([]() -> json { return cameraPoseJson(); });
+    return textResult("held keys for " +
+                      std::to_string(static_cast<long>(durationMs)) + "ms\n" +
+                      pose.dump(2));
+  }
+
+  json pressKeyTool(const json &args) {
+    std::vector<std::string> names;
+    names.push_back(args.value("key", std::string()));
+    return pressKeysBody(names, args);
+  }
+
+  json pressKeysTool(const json &args) {
+    std::vector<std::string> names;
+    if (args.contains("keys") && args["keys"].is_array()) {
+      for (size_t i = 0; i < args["keys"].size(); i++) {
+        names.push_back(args["keys"][i].get<std::string>());
+      }
+    }
+    return pressKeysBody(names, args);
+  }
+
+  json quitTool(const json &) {
+    // Asked for on the loop thread like everything else, so the flag
+    // is set between frames rather than in the middle of one. The
+    // result is returned first and written by the HTTP thread while
+    // the loop is on its way out.
+    json asked = onLoop([]() -> json {
+      OkCore::askForExit();
+      json ok;
+      ok["closing"] = true;
+      return ok;
+    });
+    if (asked.contains("error")) {
+      return errorResult("quit: " + asked["error"].get<std::string>());
+    }
+    return textResult("closing");
+  }
+
+  json viewTool(const json &args) {
+    // Every optional field is read here, on the request thread, and
+    // handed over as plain values. The other commands already do this;
+    // this one used to capture the whole request json and look inside
+    // it on the render thread, which put the parsing inside the frame
+    // and gave the closure a json member -- and a closure holding a
+    // json cannot be moved without the move being able to throw.
+    // Types are checked before anything is read. The registry checks
+    // them first now, against the schema; these stay as a second guard,
+    // because nlohmann's accessors throw on a mismatch and a throw here
+    // would only come back as a bare exception message.
+    static const std::array<const char *, 6> NUMBER_FIELDS = {
+        "x", "y", "z", "yaw_deg", "pitch_deg", "distance"};
+    for (const char *const field : NUMBER_FIELDS) {
+      if (args.contains(field) && !args[field].is_number()) {
+        return errorResult(std::string(field) + " must be a number");
+      }
+    }
+    if (args.contains("camera") && !args["camera"].is_string()) {
+      return errorResult("camera must be a string");
+    }
+
+    std::string camName   = args.value("camera", std::string());
+    bool        hasCam    = args.contains("camera");
+    bool        hasX      = args.contains("x");
+    bool        hasY      = args.contains("y");
+    bool        hasZ      = args.contains("z");
+    double      wantX     = args.value("x", 0.0);
+    double      wantY     = args.value("y", 0.0);
+    double      wantZ     = args.value("z", 0.0);
+    bool        hasYaw    = args.contains("yaw_deg");
+    bool        hasPitch  = args.contains("pitch_deg");
+    bool        hasDist   = args.contains("distance");
+    double      wantYaw   = args.value("yaw_deg", 0.0);
+    double      wantPitch = args.value("pitch_deg", 0.0);
+    double      wantDist  = args.value("distance", 0.0);
+
+    json out = onLoop([camName, hasCam, hasX, hasY, hasZ, wantX, wantY, wantZ,
+                       hasYaw, hasPitch, hasDist, wantYaw, wantPitch,
+                       wantDist]() -> json {
+      // Optional camera selection by name (see get_state.cameras). The
+      // tool then drives the active camera -- it no longer force-switches
+      // to the orbit camera, so an overhead workflow keeps its framing.
+      int idx = -1;
+      if (hasCam) {
+        idx = OkCore::findCamera(camName);
+        if (idx < 0) {
+          json e;
+          e["error"] = "unknown camera: " + camName;
+          return e;
+        }
+      }
+      // SAYS WHEN IT CANNOT. A field with nothing to apply it to used to
+      // be dropped, and the answer was the unchanged view, which reads
+      // exactly like success. Checked before anything changes, so a
+      // refused call leaves the view, and the active camera, as they were.
+      OkAvatar *avatar = OkCore::getActiveAvatar();
+      OkObject *obj    = avatar ? avatar->getControlledObject() : nullptr;
+      if ((hasX || hasY || hasZ) && obj == nullptr) {
+        json e;
+        e["error"] = "view: there is no avatar to place; this application "
+                     "drives its views through its own tools";
+        return e;
+      }
+      OkCamera *cam = hasCam ? OkCore::getCameraAt(idx) : OkCore::getCamera();
+      if ((hasYaw || hasPitch) && (cam == nullptr || !cam->isOrbit())) {
+        json e;
+        e["error"] = "view: the active camera does not orbit, so yaw_deg "
+                     "and pitch_deg do nothing here";
+        return e;
+      }
+      if (hasDist && cam == nullptr) {
+        json e;
+        e["error"] = "view: there is no active camera to set a distance on";
+        return e;
+      }
+      if (hasCam) {
+        OkCore::switchCamera(idx);
+        cam = OkCore::getCamera();
+      }
+      if (obj != nullptr && (hasX || hasY || hasZ)) {
+        // Whatever the caller left out keeps the value it has now,
+        // which is only knowable here, on the loop thread.
+        OkPoint p = obj->getPosition();
+        obj->setPosition(hasX ? static_cast<float>(wantX) : p.x(),
+                         hasY ? static_cast<float>(wantY) : p.y(),
+                         hasZ ? static_cast<float>(wantZ) : p.z());
+      }
+      if (cam != nullptr) {
+        if (cam->isOrbit() && (hasYaw || hasPitch || hasDist)) {
+          float yaw = hasYaw ? static_cast<float>(wantYaw) : cam->orbitYawDeg();
+          float pitch =
+              hasPitch ? static_cast<float>(wantPitch) : cam->orbitPitchDeg();
+          float dist =
+              hasDist ? static_cast<float>(wantDist) : cam->orbitDistance();
+          cam->setOrbit(yaw, pitch, dist);
+        } else if (!cam->isOrbit() && hasDist) {
+          cam->setViewDistance(static_cast<float>(wantDist));
+        }
+        cam->updateForTarget(obj,
+                             0.0f);  // apply now; returned view is current
+      }
+      return viewJson();
+    });
+    if (out.contains("error")) {
+      return errorResult(out["error"].get<std::string>());
+    }
+    return textResult(out.dump(2));
+  }
+
+  json setItemVisibleTool(const json &args) {
+    std::string itemName = args.value("name", std::string());
+    bool        vis      = args.value("visible", true);
+    bool        prefix   = args.value("prefix", false);
+    json        r        = onLoop([itemName, vis, prefix]() -> json {
+      OkSceneHandler *sh    = OkCore::getSceneHandler();
+      OkScene        *scene = (sh != nullptr) ? sh->getCurrentScene() : nullptr;
+      if (scene == nullptr) {
+        return json{{"error", "no current scene"}};
+      }
+      if (prefix) {
+        std::vector<OkItem *> items = scene->findItems(itemName);
+        for (size_t i = 0; i < items.size(); i++) {
+          items[i]->setVisible(vis);
+        }
+        return json{{"changed", static_cast<int>(items.size())}};
+      }
+      OkItem *it = scene->findItem(itemName);
+      if (it == nullptr) {
+        return json{{"error", "item not found: " + itemName}};
+      }
+      it->setVisible(vis);
+      return json{{"changed", 1}};
+    });
+    return textResult(r.dump(2));
+  }
+
+  json getPerformanceTool(const json &args) {
+    bool wantSamples = args.contains("samples") &&
+                       args["samples"].is_boolean() &&
+                       args["samples"].get<bool>();
+    json out         = onLoop([wantSamples]() -> json {
+      json  r;
+      int   count  = 0;
+      float lo     = 0.0f;
+      float hi     = 0.0f;
+      float mean   = 0.0f;
+      float median = 0.0f;
+      OkGuiStats::getSummary(count, lo, hi, mean, median);
+      r["count"] = count;
+      if (count == 0) {
+        r["note"] = "no frames recorded yet";
+        return r;
+      }
+      r["frame_ms"] = {
+          {"min", lo}, {"max", hi}, {"mean", mean}, {"median", median}};
+      r["fps"] = {
+          {"min", hi > 0.0f ? static_cast<float>(kMsPerSecond) / hi : 0.0f},
+          {"max", lo > 0.0f ? static_cast<float>(kMsPerSecond) / lo : 0.0f},
+          {"mean",
+           mean > 0.0f ? static_cast<float>(kMsPerSecond) / mean : 0.0f},
+          {"median",
+           median > 0.0f ? static_cast<float>(kMsPerSecond) / median : 0.0f}};
+      // The mean sits below the median when long frames are dragging
+      // it down, which is what a hitch looks like in a summary.
+      r["hitching"] = mean > median * kHitchRatio;
+      // CPU time spent issuing the draws, measured before the swap.
+      // Where the platform enforces vsync every frame with budget to
+      // spare reads as one refresh interval, so frame_ms cannot say
+      // whether a change cost anything; this can.
+      int   dc      = 0;
+      float dlo     = 0.0f;
+      float dhi     = 0.0f;
+      float dmean   = 0.0f;
+      float dmedian = 0.0f;
+      OkGuiStats::getDrawSummary(dc, dlo, dhi, dmean, dmedian);
+      if (dc > 0) {
+        r["draw_ms"] = {
+            {"min", dlo}, {"max", dhi}, {"mean", dmean}, {"median", dmedian}};
+      }
+      if (wantSamples) {
+        const std::vector<float> &h   = OkGuiStats::getHistory();
+        json                      arr = json::array();
+        for (size_t i = 0; i < h.size(); i++) {
+          arr.push_back(h[i]);
+        }
+        r["samples_ms"] = arr;
+      }
+      return r;
+    });
+    return textResult(out.dump(2));
+  }
+
+  json configTool(const json &args) {
+    std::string key    = args.contains("key") && args["key"].is_string()
+                             ? args["key"].get<std::string>()
+                             : std::string();
+    std::string prefix = args.contains("prefix") && args["prefix"].is_string()
+                             ? args["prefix"].get<std::string>()
+                             : std::string();
+    bool        hasVal = args.contains("value") && args["value"].is_string();
+    std::string val = hasVal ? args["value"].get<std::string>() : std::string();
+    json        out = onLoop([key, prefix, hasVal, val]() -> json {
+      json r;
+      if (key.empty()) {
+        std::vector<std::string> keys = OkConfig::getKeysWithPrefix(prefix);
+        json                     m    = json::object();
+        for (size_t i = 0; i < keys.size(); i++) {
+          m[keys[i]] = OkConfig::getValueAsString(keys[i]);
+        }
+        r["keys"] = m;
+        return r;
+      }
+      if (!OkConfig::hasKey(key)) {
+        r["error"] = "no such key: " + key;
+        return r;
+      }
+      if (hasVal) {
+        // Respects the key's existing type, exactly as the console's
+        // `set` does: a float key stays a float even when the text
+        // has no decimal point.
+        OkConfig::setFromString(key, val);
+      }
+      r["key"]   = key;
+      r["value"] = OkConfig::getValueAsString(key);
+      return r;
+    });
+    return textResult(out.dump(2));
+  }
+
+  json inputTool(const json &args) {
+    bool hasEnabled = args.contains("enabled") && args["enabled"].is_boolean();
+    bool enabled    = hasEnabled && args["enabled"].get<bool>();
+    bool hasSeconds = args.contains("seconds") && args["seconds"].is_number();
+    double seconds  = hasSeconds ? args["seconds"].get<double>()
+                                 : OkInput::BLOCK_DEFAULT_SECONDS;
+    json   out      = onLoop([hasEnabled, enabled, seconds]() -> json {
+      if (hasEnabled) {
+        if (enabled) {
+          OkCore::setIgnoreUserInput(false);
+        } else {
+          OkCore::blockUserInput(seconds);
+        }
+      }
+      return inputStateJson();
+    });
+    return textResult(out.dump(2));
+  }
+
+  json getStateTool(const json &) {
+    json state      = onLoop([]() -> json {
+      json s    = cameraPoseJson();
+      s["view"] = viewJson();  // the six numbers to pass back to `view`
+
+      GLFWwindow *window = OkCore::getWindow();
+      int         w      = 0;
+      int         h      = 0;
+      if (window != nullptr) {
+        glfwGetFramebufferSize(window, &w, &h);
+      }
+      s["window"]       = {{"width", w}, {"height", h}};
+      s["camera_count"] = OkCore::getCameraCount();
+      json camNames     = json::array();
+      for (int ci = 0; ci < OkCore::getCameraCount(); ci++) {
+        OkCamera *cc = OkCore::getCameraAt(ci);
+        camNames.push_back(cc != nullptr ? cc->getName() : "");
+      }
+      s["cameras"] = camNames;  // registered camera names (view's `camera`)
+      s["fps"]     = measuredFps;
+
+      OkSceneHandler *handler = OkCore::getSceneHandler();
+      OkScene        *scene   = handler ? handler->getCurrentScene() : nullptr;
+      s["scene"] = {{"object_count", scene ? scene->getObjectCount() : 0},
+                    {"frustum_culled", OkFrustum::getCulledCount()}};
+      // Whether the person at the window can drive: an agent about to
+      // say it has handed the app back can read it here first.
+      s["input"] = inputStateJson();
+      // The application's own sections (OkMcp::registerState). Their
+      // names cannot be any of the keys above: the registry refuses them.
+      json sections = json::parse(OkMcp::stateJson(), nullptr, false);
+      if (sections.is_object()) {
+        for (json::iterator it = sections.begin(); it != sections.end(); ++it) {
+          s[it.key()] = it.value();
+        }
+      }
+      return s;
+    });
+    state["memory"] = {{"resident_mb", residentMb()}};
+    return textResult(state.dump(2));
+  }
+
+  // The `modifiers` property press_key and press_keys share.
+  json modifiersSchema() {
+    json mod;
+    mod["type"]  = "array";
+    mod["items"] = {{"type", "string"},
+                    {"enum", json::array({"ctrl", "shift", "alt", "super"})}};
+    mod["description"] = "Modifier keys held for the same time as the keys.";
+    return mod;
+  }
+
+  // The catalogue of built-in tools, kept as data: name, description and
+  // input schema, registered as they are by registerBuiltins.
+  json toolList() {
     json tools = json::array();
 
     json viewFrame;
     viewFrame["name"] = "view_frame";
     viewFrame["description"] =
         "Capture the current rendered frame and return it as a PNG image, so "
-        "the agent can visually inspect what is on screen.";
-    viewFrame["inputSchema"] = {{"type", "object"},
-                                {"properties", json::object()},
-                                {"additionalProperties", false}};
+        "the agent can visually inspect what is on screen. `region` crops it "
+        "and `max_size` shrinks it (box filter); images above 16 Mpx are "
+        "refused.";
+    viewFrame["inputSchema"] = {
+        {"type", "object"},
+        {"properties",
+         {{"region",
+           {{"type", "object"},
+            {"description",
+             "x, y, width, height in framebuffer pixels (the size get_state "
+             "reports under `window`), origin top left."},
+            {"properties",
+             {{"x", {{"type", "integer"}}},
+              {"y", {{"type", "integer"}}},
+              {"width", {{"type", "integer"}}},
+              {"height", {{"type", "integer"}}}}}}},
+          {"max_size",
+           {{"type", "integer"},
+            {"description", "Longest side of the returned image; a larger "
+                            "capture is shrunk to fit. 0 or omitted keeps "
+                            "it as it is."}}}}},
+        {"additionalProperties", false}};
     tools.push_back(viewFrame);
 
     json screenshot;
@@ -448,7 +1062,9 @@ struct OkMcpServer::Impl {
     pressKey["description"] =
         "Hold a key for a duration (movement integrates over frames). W/A/S/D "
         "move, SPACE/T/R/F are actions, 1-9 switch camera, arrows turn. "
-        "Returns the resulting camera pose.";
+        "Every key name OkKeys knows is accepted, in any case (\"Left "
+        "Shift\", \"f5\", \"esc\"). `modifiers` are held with the key for "
+        "the same time. Returns the resulting camera pose.";
     pressKey["inputSchema"] = {
         {"type", "object"},
         {"properties",
@@ -457,7 +1073,8 @@ struct OkMcpServer::Impl {
             {"description", "Key name, e.g. W, A, S, D, SPACE, R, 1, UP."}}},
           {"duration_ms",
            {{"type", "number"},
-            {"description", "How long to hold the key (default 120)."}}}}},
+            {"description", "How long to hold the key (default 120)."}}},
+          {"modifiers", modifiersSchema()}}},
         {"required", json::array({"key"})},
         {"additionalProperties", false}};
     tools.push_back(pressKey);
@@ -517,12 +1134,14 @@ struct OkMcpServer::Impl {
     pressKeys["name"] = "press_keys";
     pressKeys["description"] =
         "Hold several keys at once for a duration (e.g. W and D for diagonal "
-        "movement). Returns the resulting camera pose.";
+        "movement). Takes every key name press_key does, and the same "
+        "`modifiers`. Returns the resulting camera pose.";
     pressKeys["inputSchema"] = {
         {"type", "object"},
         {"properties",
          {{"keys", {{"type", "array"}, {"items", {{"type", "string"}}}}},
-          {"duration_ms", {{"type", "number"}}}}},
+          {"duration_ms", {{"type", "number"}}},
+          {"modifiers", modifiersSchema()}}},
         {"required", json::array({"keys"})},
         {"additionalProperties", false}};
     tools.push_back(pressKeys);
@@ -705,583 +1324,122 @@ struct OkMcpServer::Impl {
     return tools;
   }
 
-  /**
-   * @brief Refuses a call carrying an argument the tool does not have.
-   *
-   * Every schema here says `additionalProperties: false`, and until this
-   * ran nothing enforced it: an unknown argument was dropped and the
-   * tool went ahead with what was left. That is the worst way to be
-   * wrong, because the answer looks like success. A `console` call whose
-   * argument is misspelled becomes a `console` call with no argument at
-   * all, which is a request for the list of command names -- so it
-   * returns a tidy list, the command never runs, and the caller has no
-   * way to tell. It cost a session before anyone noticed the app was not
-   * doing as it was told.
-   *
-   * @return an error result naming the argument and listing the ones the
-   *         tool does take, or a null json when the call is fine.
-   */
-  json rejectUnknownArgs(const std::string &name, const json &args) {
-    if (!args.is_object() || args.empty()) {
-      return json();
+  // The function behind a built-in, by the name toolList() gives it.
+  OkMcpRawHandler builtinHandler(const std::string &name) {
+    if (name == "view_frame") {
+      return viewFrameTool;
     }
-    json list = toolList();
+    if (name == "screenshot") {
+      return screenshotTool;
+    }
+    if (name == "press_key") {
+      return pressKeyTool;
+    }
+    if (name == "press_keys") {
+      return pressKeysTool;
+    }
+    if (name == "mouse") {
+      return mouseTool;
+    }
+    if (name == "view") {
+      return viewTool;
+    }
+    if (name == "set_item_visible") {
+      return setItemVisibleTool;
+    }
+    if (name == "console") {
+      return consoleTool;
+    }
+    if (name == "config") {
+      return configTool;
+    }
+    if (name == "get_performance") {
+      return getPerformanceTool;
+    }
+    if (name == "quit") {
+      return quitTool;
+    }
+    if (name == "input") {
+      return inputTool;
+    }
+    if (name == "get_state") {
+      return getStateTool;
+    }
+    return OkMcpRawHandler();
+  }
+
+  // True when the tool registered under name has this description: a
+  // built-in left by an earlier start, rather than the application's own.
+  bool registeredAs(const std::string &name, const std::string &description) {
+    json list = json::parse(OkMcp::toolsListJson(), nullptr, false);
+    if (!list.is_array()) {
+      return false;
+    }
     for (size_t i = 0; i < list.size(); i++) {
-      if (list[i].value("name", std::string()) != name) {
+      if (list[i].value("name", std::string()) == name) {
+        return list[i].value("description", std::string()) == description;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * @brief Registers every built-in into the OkMcp registry, then the
+   *        engine tools.
+   *
+   * Every built-in waits or sleeps between loop calls of its own, so it
+   * runs on the request thread and reaches the loop via onLoop. A name the
+   * application registered first is the application's: it is kept, and
+   * the log says which built-in it hides. A built-in already there from an
+   * earlier start is left as it is.
+   */
+  void registerBuiltins() {
+    json schemas = toolList();
+    for (size_t i = 0; i < schemas.size(); i++) {
+      std::string name        = schemas[i]["name"].get<std::string>();
+      std::string description = schemas[i]["description"].get<std::string>();
+      if (okMcpRegisterRawTool(name, description, schemas[i]["inputSchema"],
+                               builtinHandler(name), OkMcpThread::REQUEST)) {
         continue;
       }
-      if (!list[i].contains("inputSchema") ||
-          !list[i]["inputSchema"].contains("properties")) {
-        return json();
+      if (!OkMcp::hasTool(name)) {
+        OkLogger::error("MCP", "The registry refused the built-in tool " +
+                                   name + " (its schema or handler)");
+      } else if (!registeredAs(name, description)) {
+        OkLogger::warning("MCP", "The application already registered a tool "
+                                 "named " +
+                                     name + "; the built-in " + name +
+                                     " is not available");
       }
-      const json &props = list[i]["inputSchema"]["properties"];
-      std::string unknown;
-      for (json::const_iterator it = args.begin(); it != args.end(); ++it) {
-        if (!props.contains(it.key())) {
-          if (!unknown.empty()) {
-            unknown += ", ";
-          }
-          unknown += it.key();
-        }
-      }
-      if (unknown.empty()) {
-        return json();
-      }
-      std::string taken;
-      for (json::const_iterator it = props.begin(); it != props.end(); ++it) {
-        if (!taken.empty()) {
-          taken += ", ";
-        }
-        taken += it.key();
-      }
-      if (taken.empty()) {
-        taken = "(none)";
-      }
-      return errorResult(name + ": no such argument: " + unknown +
-                         ". It takes: " + taken);
     }
-    return json();
+    OkMcp::registerEngineTools();
   }
 
-  // Dispatch a tools/call by name. Returns the MCP result object.
-  json callTool(const std::string &name, const json &args) {
-    json bad = rejectUnknownArgs(name, args);
-    if (!bad.is_null()) {
-      return bad;
-    }
-    if (name == "view_frame") {
-      std::shared_ptr<std::vector<unsigned char>> png =
-          std::make_shared<std::vector<unsigned char>>();
-      int w = 0;
-      int h = 0;
-      if (!capturePng(png, w, h)) {
-        return errorResult("view_frame: capture failed");
-      }
-      return imageResult(base64Encode(*png));
-    }
-
-    if (name == "screenshot") {
-      std::string path =
-          args.value("path", std::string("okinawa-screenshot.png"));
-      std::shared_ptr<std::vector<unsigned char>> png =
-          std::make_shared<std::vector<unsigned char>>();
-      int w = 0;
-      int h = 0;
-      if (!capturePng(png, w, h)) {
-        return errorResult("screenshot: capture failed");
-      }
-      std::ofstream out(path.c_str(), std::ios::binary);
-      if (!out) {
-        return errorResult("screenshot: cannot open file: " + path);
-      }
-      out.write(reinterpret_cast<const char *>(png->data()),
-                static_cast<std::streamsize>(png->size()));
-      out.close();
-      return textResult("wrote " + std::to_string(png->size()) + " bytes (" +
-                        std::to_string(w) + "x" + std::to_string(h) + ") to " +
-                        path);
-    }
-
-    if (name == "console") {
-      if (!args.contains("line")) {
-        json r = runOnLoop([]() -> json {
-          std::vector<std::string> names = OkConsole::getCommandNames();
-          json                     list  = json::array();
-          for (size_t i = 0; i < names.size(); i++) {
-            list.push_back(names[i]);
-          }
-          return json{{"commands", list}};
-        });
-        return textResult(r.dump(2));
-      }
-      std::string line = args.value("line", std::string());
-      json        r    = runOnLoop([line]() -> json {
-        // The count of lines ever printed brackets the command's own
-        // answer; the scrollback is trimmed, so line indices would not.
-        unsigned long before = OkConsole::getPrintedCount();
-        OkConsole::execute(line);
-        unsigned long produced = OkConsole::getPrintedCount() - before;
-        // The first of those lines is the echoed "> line", not output.
-        std::vector<std::string> tail =
-            OkConsole::getOutputTail(static_cast<int>(produced));
-        json out = json::array();
-        for (size_t i = 1; i < tail.size(); i++) {
-          out.push_back(tail[i]);
-        }
-        return json{{"line", line}, {"output", out}};
-      });
-      return textResult(r.dump(2));
-    }
-
-    if (name == "mouse") {
-      // THE FRAME EVERYTHING IS IN.
-      //
-      // The numbers arrive in the pixels `get_state` reports and a
-      // screenshot is made of -- the framebuffer -- and an interface
-      // is laid out in the window's own, which on a screen with more
-      // pixels than points is half as many. Converted here, once, so
-      // that a place read off an image can be handed back without the
-      // caller knowing anything about the display it was drawn on.
-      double toLogical = runOnLoop([]() -> json {
-                           GLFWwindow *win = OkCore::getWindow();
-                           int         fbW = 0;
-                           int         fbH = 0;
-                           int         wW  = 0;
-                           int         wH  = 0;
-                           if (win != nullptr) {
-                             glfwGetFramebufferSize(win, &fbW, &fbH);
-                             glfwGetWindowSize(win, &wW, &wH);
-                           }
-                           json out;
-                           out["scale"] =
-                               (fbW > 0) ? static_cast<double>(wW) / fbW : 1.0;
-                           return out;
-                         }).value("scale", 1.0);
-      // Read here, on the request thread, and handed over as plain
-      // values: what runs on the loop must not be holding a json.
-      std::string action = args.value("action", std::string());
-      std::string button = args.value("button", std::string("left"));
-      int         which  = button == "right" ? 1 : (button == "middle" ? 2 : 0);
-      bool        haveXY = args.contains("x") && args.contains("y");
-      double      x      = args.value("x", 0.0) * toLogical;
-      double      y      = args.value("y", 0.0) * toLogical;
-      double      dx     = args.value("dx", 0.0) * toLogical;
-      double      dy     = args.value("dy", 0.0) * toLogical;
-      double      toX    = args.value("to_x", 0.0) * toLogical;
-      double      toY    = args.value("to_y", 0.0) * toLogical;
-      double      notches = args.value("notches", 0.0);
-      int         steps   = static_cast<int>(args.value("steps", 12.0));
-      if (steps < 1) {
-        steps = 1;
-      }
-
-      if (action == "move") {
-        runOnLoop([haveXY, x, y, dx, dy]() -> json {
-          OkInput *input = OkCore::getInput();
-          if (haveXY) {
-            input->injectPointerTo(x, y);
-          } else {
-            input->injectPointerBy(dx, dy);
-          }
-          return json::object();
-        });
-      } else if (action == "down" || action == "up") {
-        bool down = action == "down";
-        runOnLoop([which, down, haveXY, x, y]() -> json {
-          OkInput *input = OkCore::getInput();
-          if (haveXY) {
-            input->injectPointerTo(x, y);
-          }
-          input->injectPointerButton(which, down);
-          return json::object();
-        });
-      } else if (action == "click") {
-        // Down and up, a frame apart: an interface that never sees the
-        // button held does not see a click at all.
-        runOnLoop([which, haveXY, x, y]() -> json {
-          OkInput *input = OkCore::getInput();
-          if (haveXY) {
-            input->injectPointerTo(x, y);
-          }
-          input->injectPointerButton(which, true);
-          return json::object();
-        });
-        std::this_thread::sleep_for(std::chrono::milliseconds(kClickHoldMs));
-        runOnLoop([which]() -> json {
-          OkCore::getInput()->injectPointerButton(which, false);
-          return json::object();
-        });
-      } else if (action == "drag") {
-        // In steps, with the button held: a drag delivered in one jump
-        // is a gesture whose middle nothing sees, and half of what an
-        // interface does with a drag is done while it is happening.
-        runOnLoop([which, haveXY, x, y]() -> json {
-          OkInput *input = OkCore::getInput();
-          if (haveXY) {
-            input->injectPointerTo(x, y);
-          }
-          input->injectPointerButton(which, true);
-          return json::object();
-        });
-        for (int i = 1; i <= steps; i++) {
-          double f  = static_cast<double>(i) / steps;
-          double px = x + (toX - x) * f;
-          double py = y + (toY - y) * f;
-          runOnLoop([px, py]() -> json {
-            OkCore::getInput()->injectPointerTo(px, py);
-            return json::object();
-          });
-          std::this_thread::sleep_for(std::chrono::milliseconds(kDragStepMs));
-        }
-        runOnLoop([which]() -> json {
-          OkCore::getInput()->injectPointerButton(which, false);
-          return json::object();
-        });
-      } else if (action == "wheel") {
-        runOnLoop([notches, haveXY, x, y]() -> json {
-          OkInput *input = OkCore::getInput();
-          if (haveXY) {
-            input->injectPointerTo(x, y);
-          }
-          input->injectPointerWheel(notches);
-          return json::object();
-        });
-      } else {
-        return errorResult("unknown mouse action: " + action);
-      }
-
-      std::this_thread::sleep_for(std::chrono::milliseconds(kPoseSettleMs));
-      json where = runOnLoop([toLogical]() -> json {
-        double px = 0.0;
-        double py = 0.0;
-        OkCore::getInput()->injectedPointer(&px, &py);
-        json at;
-        at["x"] = toLogical > 0.0 ? px / toLogical : px;
-        at["y"] = toLogical > 0.0 ? py / toLogical : py;
-        return at;
-      });
-      return textResult(action + " done, pointer at " + where.dump());
-    }
-
-    if (name == "press_key" || name == "press_keys") {
-      std::vector<OkKey>       keys;
-      std::vector<std::string> names;
-      if (name == "press_key") {
-        std::string k = args.value("key", std::string());
-        names.push_back(k);
-        keys.push_back(okKeyFromName(k));
-      } else if (args.contains("keys") && args["keys"].is_array()) {
-        for (size_t i = 0; i < args["keys"].size(); i++) {
-          std::string k = args["keys"][i].get<std::string>();
-          names.push_back(k);
-          keys.push_back(okKeyFromName(k));
-        }
-      }
-      for (size_t i = 0; i < keys.size(); i++) {
-        if (keys[i] == OK_KEY_UNKNOWN) {
-          return errorResult("unknown key: " + names[i]);
-        }
-      }
-      double durationMs = args.value("duration_ms", kDefaultHoldMs);
-      double seconds    = durationMs / kMsPerSecond;
-      runOnLoop([keys, seconds]() -> json {
-        OkInput *input = OkCore::getInput();
-        for (size_t i = 0; i < keys.size(); i++) {
-          input->injectKey(keys[i], seconds);
-        }
-        return json::object();
-      });
-      // Let the loop apply the held keys over its frames, then read the pose.
-      std::this_thread::sleep_for(std::chrono::milliseconds(
-          static_cast<long>(durationMs) + kPoseSettleMs));
-      json pose = runOnLoop([]() -> json { return cameraPoseJson(); });
-      return textResult("held keys for " +
-                        std::to_string(static_cast<long>(durationMs)) + "ms\n" +
-                        pose.dump(2));
-    }
-
-    if (name == "quit") {
-      // Asked for on the loop thread like everything else, so the flag
-      // is set between frames rather than in the middle of one. The
-      // result is returned first and written by the HTTP thread while
-      // the loop is on its way out.
-      json asked = runOnLoop([]() {
-        OkCore::askForExit();
-        json ok;
-        ok["closing"] = true;
-        return ok;
-      });
-      if (asked.contains("error")) {
-        return errorResult("quit: " + asked["error"].get<std::string>());
-      }
-      return textResult("closing");
-    }
-
-    if (name == "view") {
-      // Every optional field is read here, on the request thread, and
-      // handed over as plain values. The other commands already do this;
-      // this one used to capture the whole request json and look inside
-      // it on the render thread, which put the parsing inside the frame
-      // and gave the closure a json member -- and a closure holding a
-      // json cannot be moved without the move being able to throw.
-      // Types are checked before anything is read. nlohmann's accessors
-      // throw on a mismatch, and here that throw would leave callTool
-      // for the HTTP handler, which answers 500 with an empty body --
-      // the caller learns nothing. Inside the lambda it used to be
-      // caught by runOnLoop; on this side there is nothing to catch it.
-      static const std::array<const char *, 6> NUMBER_FIELDS = {
-          "x", "y", "z", "yaw_deg", "pitch_deg", "distance"};
-      for (const char *const field : NUMBER_FIELDS) {
-        if (args.contains(field) && !args[field].is_number()) {
-          return errorResult(std::string(field) + " must be a number");
-        }
-      }
-      if (args.contains("camera") && !args["camera"].is_string()) {
-        return errorResult("camera must be a string");
-      }
-
-      std::string camName   = args.value("camera", std::string());
-      bool        hasCam    = args.contains("camera");
-      bool        hasX      = args.contains("x");
-      bool        hasY      = args.contains("y");
-      bool        hasZ      = args.contains("z");
-      double      wantX     = args.value("x", 0.0);
-      double      wantY     = args.value("y", 0.0);
-      double      wantZ     = args.value("z", 0.0);
-      bool        hasYaw    = args.contains("yaw_deg");
-      bool        hasPitch  = args.contains("pitch_deg");
-      bool        hasDist   = args.contains("distance");
-      double      wantYaw   = args.value("yaw_deg", 0.0);
-      double      wantPitch = args.value("pitch_deg", 0.0);
-      double      wantDist  = args.value("distance", 0.0);
-
-      json out = runOnLoop([camName, hasCam, hasX, hasY, hasZ, wantX, wantY,
-                            wantZ, hasYaw, hasPitch, hasDist, wantYaw,
-                            wantPitch, wantDist]() -> json {
-        // Optional camera selection by name (see get_state.cameras). The
-        // tool then drives the active camera -- it no longer force-switches
-        // to the orbit camera, so an overhead workflow keeps its framing.
-        if (hasCam) {
-          int idx = OkCore::findCamera(camName);
-          if (idx < 0) {
-            json e;
-            e["error"] = "unknown camera: " + camName;
-            return e;
-          }
-          OkCore::switchCamera(idx);
-        }
-        OkAvatar *avatar = OkCore::getActiveAvatar();
-        OkObject *obj    = avatar ? avatar->getControlledObject() : nullptr;
-        if (obj != nullptr && (hasX || hasY || hasZ)) {
-          // Whatever the caller left out keeps the value it has now,
-          // which is only knowable here, on the loop thread.
-          OkPoint p = obj->getPosition();
-          obj->setPosition(hasX ? static_cast<float>(wantX) : p.x(),
-                           hasY ? static_cast<float>(wantY) : p.y(),
-                           hasZ ? static_cast<float>(wantZ) : p.z());
-        }
-        OkCamera *cam = OkCore::getCamera();
-        if (cam != nullptr) {
-          if (cam->isOrbit() && (hasYaw || hasPitch || hasDist)) {
-            float yaw =
-                hasYaw ? static_cast<float>(wantYaw) : cam->orbitYawDeg();
-            float pitch =
-                hasPitch ? static_cast<float>(wantPitch) : cam->orbitPitchDeg();
-            float dist =
-                hasDist ? static_cast<float>(wantDist) : cam->orbitDistance();
-            cam->setOrbit(yaw, pitch, dist);
-          } else if (!cam->isOrbit() && hasDist) {
-            cam->setViewDistance(static_cast<float>(wantDist));
-          }
-          cam->updateForTarget(obj,
-                               0.0f);  // apply now; returned view is current
-        }
-        return viewJson();
-      });
-      if (out.contains("error")) {
-        return errorResult(out["error"].get<std::string>());
-      }
-      return textResult(out.dump(2));
-    }
-
-    if (name == "set_item_visible") {
-      std::string itemName = args.value("name", std::string());
-      bool        vis      = args.value("visible", true);
-      bool        prefix   = args.value("prefix", false);
-      json        r        = runOnLoop([itemName, vis, prefix]() -> json {
-        OkSceneHandler *sh = OkCore::getSceneHandler();
-        OkScene *scene     = (sh != nullptr) ? sh->getCurrentScene() : nullptr;
-        if (scene == nullptr) {
-          return json{{"error", "no current scene"}};
-        }
-        if (prefix) {
-          std::vector<OkItem *> items = scene->findItems(itemName);
-          for (size_t i = 0; i < items.size(); i++) {
-            items[i]->setVisible(vis);
-          }
-          return json{{"changed", static_cast<int>(items.size())}};
-        }
-        OkItem *it = scene->findItem(itemName);
-        if (it == nullptr) {
-          return json{{"error", "item not found: " + itemName}};
-        }
-        it->setVisible(vis);
-        return json{{"changed", 1}};
-      });
-      return textResult(r.dump(2));
-    }
-
-    if (name == "get_performance") {
-      bool wantSamples = args.contains("samples") &&
-                         args["samples"].is_boolean() &&
-                         args["samples"].get<bool>();
-      json out         = runOnLoop([wantSamples]() -> json {
-        json  r;
-        int   count  = 0;
-        float lo     = 0.0f;
-        float hi     = 0.0f;
-        float mean   = 0.0f;
-        float median = 0.0f;
-        OkGuiStats::getSummary(count, lo, hi, mean, median);
-        r["count"] = count;
-        if (count == 0) {
-          r["note"] = "no frames recorded yet";
-          return r;
-        }
-        r["frame_ms"] = {
-            {"min", lo}, {"max", hi}, {"mean", mean}, {"median", median}};
-        r["fps"] = {
-            {"min", hi > 0.0f ? static_cast<float>(kMsPerSecond) / hi : 0.0f},
-            {"max", lo > 0.0f ? static_cast<float>(kMsPerSecond) / lo : 0.0f},
-            {"mean",
-             mean > 0.0f ? static_cast<float>(kMsPerSecond) / mean : 0.0f},
-            {"median",
-             median > 0.0f ? static_cast<float>(kMsPerSecond) / median : 0.0f}};
-        // The mean sits below the median when long frames are dragging
-        // it down, which is what a hitch looks like in a summary.
-        r["hitching"] = mean > median * kHitchRatio;
-        // CPU time spent issuing the draws, measured before the swap.
-        // Where the platform enforces vsync every frame with budget to
-        // spare reads as one refresh interval, so frame_ms cannot say
-        // whether a change cost anything; this can.
-        int   dc      = 0;
-        float dlo     = 0.0f;
-        float dhi     = 0.0f;
-        float dmean   = 0.0f;
-        float dmedian = 0.0f;
-        OkGuiStats::getDrawSummary(dc, dlo, dhi, dmean, dmedian);
-        if (dc > 0) {
-          r["draw_ms"] = {
-              {"min", dlo}, {"max", dhi}, {"mean", dmean}, {"median", dmedian}};
-        }
-        if (wantSamples) {
-          const std::vector<float> &h   = OkGuiStats::getHistory();
-          json                      arr = json::array();
-          for (size_t i = 0; i < h.size(); i++) {
-            arr.push_back(h[i]);
-          }
-          r["samples_ms"] = arr;
-        }
-        return r;
-      });
-      return textResult(out.dump(2));
-    }
-
-    if (name == "config") {
-      std::string key    = args.contains("key") && args["key"].is_string()
-                               ? args["key"].get<std::string>()
-                               : std::string();
-      std::string prefix = args.contains("prefix") && args["prefix"].is_string()
-                               ? args["prefix"].get<std::string>()
-                               : std::string();
-      bool        hasVal = args.contains("value") && args["value"].is_string();
-      std::string val =
-          hasVal ? args["value"].get<std::string>() : std::string();
-      json out = runOnLoop([key, prefix, hasVal, val]() -> json {
-        json r;
-        if (key.empty()) {
-          std::vector<std::string> keys = OkConfig::getKeysWithPrefix(prefix);
-          json                     m    = json::object();
-          for (size_t i = 0; i < keys.size(); i++) {
-            m[keys[i]] = OkConfig::getValueAsString(keys[i]);
-          }
-          r["keys"] = m;
-          return r;
-        }
-        if (!OkConfig::hasKey(key)) {
-          r["error"] = "no such key: " + key;
-          return r;
-        }
-        if (hasVal) {
-          // Respects the key's existing type, exactly as the console's
-          // `set` does: a float key stays a float even when the text
-          // has no decimal point.
-          OkConfig::setFromString(key, val);
-        }
-        r["key"]   = key;
-        r["value"] = OkConfig::getValueAsString(key);
-        return r;
-      });
-      return textResult(out.dump(2));
-    }
-
-    if (name == "input") {
-      bool hasEnabled =
-          args.contains("enabled") && args["enabled"].is_boolean();
-      bool enabled    = hasEnabled && args["enabled"].get<bool>();
-      bool hasSeconds = args.contains("seconds") && args["seconds"].is_number();
-      double seconds  = hasSeconds ? args["seconds"].get<double>()
-                                   : OkInput::BLOCK_DEFAULT_SECONDS;
-      json   out      = runOnLoop([hasEnabled, enabled, seconds]() -> json {
-        if (hasEnabled) {
-          if (enabled) {
-            OkCore::setIgnoreUserInput(false);
-          } else {
-            OkCore::blockUserInput(seconds);
-          }
-        }
-        return inputStateJson();
-      });
-      return textResult(out.dump(2));
-    }
-
-    if (name == "get_state") {
-      double measuredFps = fps;
-      json   state       = runOnLoop([measuredFps]() -> json {
-        json s    = cameraPoseJson();
-        s["view"] = viewJson();  // the six numbers to pass back to `view`
-
-        GLFWwindow *window = OkCore::getWindow();
-        int         w      = 0;
-        int         h      = 0;
-        if (window != nullptr) {
-          glfwGetFramebufferSize(window, &w, &h);
-        }
-        s["window"]       = {{"width", w}, {"height", h}};
-        s["camera_count"] = OkCore::getCameraCount();
-        json camNames     = json::array();
-        for (int ci = 0; ci < OkCore::getCameraCount(); ci++) {
-          OkCamera *cc = OkCore::getCameraAt(ci);
-          camNames.push_back(cc != nullptr ? cc->getName() : "");
-        }
-        s["cameras"] = camNames;  // registered camera names (view's `camera`)
-        s["fps"]     = measuredFps;
-
-        OkSceneHandler *handler = OkCore::getSceneHandler();
-        OkScene        *scene = handler ? handler->getCurrentScene() : nullptr;
-        s["scene"] = {{"object_count", scene ? scene->getObjectCount() : 0},
-                      {"frustum_culled", OkFrustum::getCulledCount()}};
-        // Whether the person at the window can drive: an agent about to
-        // say it has handed the app back can read it here first.
-        s["input"] = inputStateJson();
-        return s;
-      });
-      state["memory"]    = {{"resident_mb", residentMb()}};
-      return textResult(state.dump(2));
-    }
-
-    return errorResult("unknown tool: " + name);
+  // SO_REUSEADDR only. httplib's default is SO_REUSEPORT where it exists,
+  // and with that a second app binds the same port without complaint and
+  // the two share its connections: the very silent failure start() is
+  // there to report. SO_REUSEADDR still lets a restarted app bind over its
+  // own connections left in TIME_WAIT.
+  void reuseAddressOnly(socket_t sock) {
+    httplib::set_socket_opt(sock, SOL_SOCKET, SO_REUSEADDR, 1);
   }
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// Impl
+// ---------------------------------------------------------------------------
+
+struct OkMcpServer::Impl {
+  int             port;
+  httplib::Server server;
+  std::thread     thread;
+  // Whether start() succeeded and stop() has not run since: only a server
+  // that is serving may turn the loop and the built-ins off.
+  bool started = false;
+
+  // When the last frame was drained, for the measured frame rate.
+  double lastFrameTime = 0.0;
 };
 
 // ---------------------------------------------------------------------------
@@ -1323,9 +1481,13 @@ OkMcpServer::~OkMcpServer() {
   delete _impl;
 }
 
-void OkMcpServer::start() {
-  _impl->server.Post("/mcp", [this](const httplib::Request &req,
-                                    httplib::Response      &res) {
+bool OkMcpServer::start() {
+  if (_impl->started) {
+    return true;
+  }
+  _impl->server.set_socket_options(reuseAddressOnly);
+  _impl->server.Post("/mcp", [](const httplib::Request &req,
+                                httplib::Response      &res) {
     json request = json::parse(req.body, nullptr, false);
     if (request.is_discarded() || !request.is_object()) {
       res.set_content(
@@ -1354,23 +1516,23 @@ void OkMcpServer::start() {
                       "application/json");
     } else if (method == "tools/list") {
       json result;
-      result["tools"] = Impl::toolList();
+      result["tools"] = json::parse(OkMcp::toolsListJson());
       res.set_content(makeResult(id, result).dump(), "application/json");
     } else if (method == "tools/call") {
-      std::string name = params.value("name", std::string());
-      json        args =
-          params.contains("arguments") ? params["arguments"] : json::object();
-      // A tool reads its arguments with nlohmann's accessors, and those
-      // throw when the caller sends the wrong type for a field. Without
-      // this the throw reaches httplib, which answers 500 with an empty
-      // body: the client is told nothing at all, not even which call
-      // failed. Turned into an ordinary tool error instead, so a
-      // malformed request reads like any other rejected one.
+      // The registry checks the arguments against the tool's schema and
+      // turns anything a tool throws into an ordinary tool error. What is
+      // left to throw is the request itself -- a name that is not a
+      // string, params that are not an object -- and without this that
+      // throw reaches httplib, which answers 500 with an empty body: the
+      // client is told nothing at all, not even which call failed.
       json result;
       try {
-        result = _impl->callTool(name, args);
+        std::string name = params.value("name", std::string());
+        json        args =
+            params.contains("arguments") ? params["arguments"] : json::object();
+        result = json::parse(OkMcp::dispatch(name, args.dump()));
       } catch (const std::exception &e) {
-        result = errorResult(std::string("bad arguments: ") + e.what());
+        result = errorResult(std::string("bad request: ") + e.what());
       }
       res.set_content(makeResult(id, result).dump(), "application/json");
     } else if (isNotification || method.rfind("notifications/", 0) == 0) {
@@ -1389,19 +1551,35 @@ void OkMcpServer::start() {
     }
   });
 
-  _impl->thread = std::thread([this]() {
-    bool ok = _impl->server.listen("127.0.0.1", _impl->port);
-    if (!ok) {
-      OkLogger::error("MCP", "Failed to bind MCP server to 127.0.0.1:" +
-                                 std::to_string(_impl->port));
-    }
-  });
+  // Bound here, on the calling thread, so a port another app holds is
+  // known before this returns instead of being logged later from the
+  // server thread while the app carries on as if it were reachable.
+  if (!_impl->server.bind_to_port("127.0.0.1", _impl->port)) {
+    OkLogger::error("MCP", "Cannot bind the MCP server to 127.0.0.1:" +
+                               std::to_string(_impl->port) +
+                               " (is another app using it?)");
+    return false;
+  }
+  registerBuiltins();
+  serving = true;
+  OkMcp::setLoopActive(true);
+  _impl->started = true;
+  _impl->thread  = std::thread([this]() { _impl->server.listen_after_bind(); });
+  return true;
 }
 
 void OkMcpServer::stop() {
-  if (_impl == nullptr) {
+  if (_impl == nullptr || !_impl->started) {
     return;
   }
+  _impl->started = false;
+  // The built-ins first, then the loop: turning the loop off cancels every
+  // call still waiting for a frame, so the requests holding them answer at
+  // once instead of each waiting out its timeout before the join below can
+  // finish, and any loop work that would now run inline sees `serving`
+  // cleared and does nothing.
+  serving = false;
+  OkMcp::setLoopActive(false);
   _impl->server.stop();
   if (_impl->thread.joinable()) {
     _impl->thread.join();
@@ -1414,20 +1592,13 @@ void OkMcpServer::drainCommands() {
   if (_impl->lastFrameTime > 0.0) {
     double dt = now - _impl->lastFrameTime;
     if (dt > 0.0) {
-      _impl->fps =
-          _impl->fps * kFpsSmoothing + (1.0 / dt) * (1.0 - kFpsSmoothing);
+      measuredFps =
+          measuredFps * kFpsSmoothing + (1.0 / dt) * (1.0 - kFpsSmoothing);
     }
   }
   _impl->lastFrameTime = now;
 
-  std::deque<std::function<void()>> local;
-  {
-    std::scoped_lock lock(_impl->queueMutex);
-    local.swap(_impl->queue);
-  }
-  for (size_t i = 0; i < local.size(); i++) {
-    local[i]();
-  }
+  OkMcp::drainLoop();
 }
 
 #endif  // OKINAWA_WITH_MCP

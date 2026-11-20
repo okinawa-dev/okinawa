@@ -4,6 +4,7 @@
 #include "../gui/console.hpp"
 #include "../gui/gui.hpp"
 #include "../gui/input_notice.hpp"
+#include "../gui/mcp_notice.hpp"
 #include "../gui/stats.hpp"
 #include "../input/input.hpp"
 #include "../item/item.hpp"
@@ -26,6 +27,7 @@
 #include "scene/scene.hpp"
 #ifdef OKINAWA_WITH_MCP
 #include "../mcp/mcp-server.hpp"
+#include "../mcp/mcp-tools.hpp"
 #endif
 #include <algorithm>
 #include <chrono>
@@ -66,20 +68,35 @@ namespace {
 
 }  // namespace
 
-void OkCore::enableMcpServer(int port) {
+bool OkCore::enableMcpServer(int port) {
 #ifdef OKINAWA_WITH_MCP
   if (_mcpServer != nullptr) {
     OkLogger::warning("MCP", "MCP server already enabled");
-    return;
+    return true;
   }
-  _mcpServer = new OkMcpServer(port);
-  _mcpServer->start();
+  // This runs on the thread that will draw the frames, before the first
+  // one: naming it now lets loop work asked for from here run inline
+  // instead of waiting for a drain that this same thread would have to do.
+  OkMcp::setLoopThread();
+  OkMcpServer *server = new OkMcpServer(port);
+  if (!server->start()) {
+    delete server;
+    // Said on screen as well as in the log: the agent that cannot connect
+    // never sees the log, and the person sees only that it cannot.
+    OkMcpNotice::show("MCP disabled: port " + std::to_string(port) +
+                      " is in use");
+    return false;
+  }
+  _mcpServer = server;
+  OkMcpNotice::hide();
   OkLogger::info("MCP", "MCP server listening on http://127.0.0.1:" +
                             std::to_string(port) + "/mcp");
+  return true;
 #else
   (void)port;
   OkLogger::warning(
       "MCP", "MCP server not compiled into this build (rebuild with --mcp=y)");
+  return false;
 #endif
 }
 
@@ -268,9 +285,20 @@ void OkCore::exit() {
   // it could reach is torn down.
   OkJobs::shutdown();
 
+#ifdef OKINAWA_WITH_MCP
+  // Then the MCP server, while everything its tools reach is still alive.
+  // Stopping it cancels the calls waiting for a frame that will not come,
+  // refuses any more loop work, and joins its thread, so no request is
+  // still inside the engine when the rest is torn down below. After the
+  // jobs, because a request may be waiting for one of them to finish.
+  delete _mcpServer;
+  _mcpServer = nullptr;
+#endif
+
   // Destroy the GUI internal items while the GL context is still alive
   OkConsole::shutdown();
   OkInputNotice::shutdown();
+  OkMcpNotice::shutdown();
   OkGui::shutdown();
   OkSkybox::shutdown();
   OkPostProcess::shutdown();
@@ -522,6 +550,8 @@ void OkCore::loop(const OkCoreCallback &stepCallback,
       OkObject::refreshDebugHelpers();
       // Whether the keyboard is being ignored, and how to take it back.
       OkInputNotice::update();
+      // Whether the MCP server the application asked for is missing.
+      OkMcpNotice::update();
 
       // Advance the day cycle and refresh the atmosphere values.
       OkLighting::update(dt);

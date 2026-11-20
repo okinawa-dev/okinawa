@@ -195,10 +195,13 @@ public:
 
   // Enable the in-engine MCP server so an external agent can connect over
   // local HTTP and drive the app (v1: capture the rendered frame). Binds
-  // 127.0.0.1:port. This symbol always exists; if the engine was built
-  // without MCP support (OKINAWA_WITH_MCP undefined) it logs a warning and
-  // does nothing, so apps compile identically with or without the server.
-  static void enableMcpServer(int port = DEFAULT_MCP_PORT);
+  // 127.0.0.1:port before it returns. Call from the thread that runs the
+  // loop. This symbol always exists; if the engine was built without MCP
+  // support (OKINAWA_WITH_MCP undefined) it logs a warning and does nothing,
+  // so apps compile identically with or without the server.
+  // Returns false when MCP is not compiled in (a warning is logged) or when
+  // the port is taken (an error is logged and a line shown on screen).
+  static bool enableMcpServer(int port = DEFAULT_MCP_PORT);
 
   // Ignore the user's physical keyboard/mouse input (e.g. when an instance is
   // meant to be driven only through the MCP server). Injected/MCP input still
