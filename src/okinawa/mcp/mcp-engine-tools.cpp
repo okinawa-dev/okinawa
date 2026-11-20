@@ -19,11 +19,14 @@ using nlohmann::json;
 
 namespace {
 
-  const int    MAX_SCALE            = 16;
-  const int    DEFAULT_LOG_LINES    = 50;
-  const double DEFAULT_WAIT_SECONDS = 30.0;
-  const double MAX_WAIT_SECONDS     = 300.0;
-  const int    MAX_WAIT_FRAMES      = 600;
+  const int    MAX_SCALE                = 16;
+  const int    DEFAULT_LOG_LINES        = 50;
+  const double DEFAULT_WAIT_SECONDS     = 30.0;
+  const double MAX_WAIT_SECONDS         = 300.0;
+  const int    MAX_WAIT_FRAMES          = 600;
+  const double MIN_FRAME_WAIT_SECONDS   = 10.0;
+  const double FRAMES_PER_SECOND_BUDGET = 10.0;
+  const size_t MAX_OUTPUT_PIXELS        = 16 * 1024 * 1024;
 
   const char *const VIEW_TARGET_SCHEMA = R"({
     "type": "object",
@@ -32,7 +35,7 @@ namespace {
       "region": {"type": "object", "description": "x, y, width, height in the target's pixels, origin top left.",
         "properties": {"x": {"type": "integer"}, "y": {"type": "integer"},
                        "width": {"type": "integer"}, "height": {"type": "integer"}}},
-      "scale": {"type": "integer", "description": "Enlarge every pixel this many times (nearest), 1 to 16."},
+      "scale": {"type": "integer", "description": "Enlarge every pixel this many times (nearest), 1 to 16. Images above 16 Mpx are refused; with max_size the enlarge stops once it can shrink to that size."},
       "max_size": {"type": "integer", "description": "Longest side of the returned image; shrunk with a box filter."}
     },
     "additionalProperties": false
@@ -41,7 +44,7 @@ namespace {
   const char *const GET_LOG_SCHEMA = R"({
     "type": "object",
     "properties": {
-      "count": {"type": "integer", "description": "Lines to return, newest last (default 50, max 1000)."},
+      "count": {"type": "integer", "description": "Lines to return (default 50, clamped to 1..1000), oldest first."},
       "min_level": {"type": "string", "enum": ["info", "warning", "error"]},
       "type": {"type": "string", "description": "Only lines of this log type (e.g. MCP, Core)."}
     },
@@ -62,7 +65,7 @@ namespace {
   const char *const WAIT_FRAMES_SCHEMA = R"({
     "type": "object",
     "properties": {
-      "frames": {"type": "integer", "description": "Frames to wait for (default 1, max 600)."}
+      "frames": {"type": "integer", "description": "Frames to wait for (default 1, clamped to 1..600). Times out after max(10 s, frames/10 s)."}
     },
     "additionalProperties": false
   })";
@@ -125,6 +128,27 @@ namespace {
       r.setError("view_target: scale must be 1 to 16");
       return r;
     }
+    int maxSize = args.getInt("max_size", 0);
+    if (maxSize < 0) {
+      r.setError("view_target: max_size must be 0 or more");
+      return r;
+    }
+    // The result is crop, enlarge, shrink. When the shrink would undo most of
+    // the enlarge, enlarge only as far as needed to still shrink to the same
+    // size, so the intermediate image stays small.
+    int longest = width > height ? width : height;
+    if (maxSize > 0 && scale > 1 && longest * scale > maxSize) {
+      scale = (maxSize + longest - 1) / longest;
+    }
+    size_t pixels = static_cast<size_t>(width) * scale *
+                    static_cast<size_t>(height) * scale;
+    if (pixels > MAX_OUTPUT_PIXELS) {
+      r.setError("view_target: a " + std::to_string(width * scale) + "x" +
+                 std::to_string(height * scale) +
+                 " image is too large (limit 16 Mpx); use a smaller region "
+                 "or scale");
+      return r;
+    }
     if (scale > 1) {
       std::vector<unsigned char> big;
       OkMcpImage::enlarge(px, width, height, scale, big);
@@ -133,13 +157,8 @@ namespace {
       height *= scale;
     }
     std::vector<unsigned char> shown;
-    int                        shownW  = 0;
-    int                        shownH  = 0;
-    int                        maxSize = args.getInt("max_size", 0);
-    if (maxSize < 0) {
-      r.setError("view_target: max_size must be 0 or more");
-      return r;
-    }
+    int                        shownW = 0;
+    int                        shownH = 0;
     OkMcpImage::fitInside(px, width, height, maxSize, shown, shownW, shownH);
     if (shownW < 1 || shownH < 1) {
       r.setError("view_target: could not resize the capture");
@@ -258,8 +277,21 @@ namespace {
       frames = MAX_WAIT_FRAMES;
     }
     OkMcpResult r;
-    if (!OkMcp::waitFrames(frames, DEFAULT_WAIT_SECONDS)) {
+    double      budget = frames / FRAMES_PER_SECOND_BUDGET;
+    double      timeout =
+        budget > MIN_FRAME_WAIT_SECONDS ? budget : MIN_FRAME_WAIT_SECONDS;
+    unsigned long before = OkMcp::frameCount();
+    bool          ok     = OkMcp::waitFrames(frames, timeout);
+    bool          drew =
+        OkMcp::frameCount() - before >= static_cast<unsigned long>(frames);
+    if (!ok) {
       r.setError("wait_frames: timed out, or the app stopped rendering");
+      return r;
+    }
+    if (!drew) {
+      // waitFrames answers true at once when no loop is active.
+      r.addText(
+          "wait_frames: no render loop is running; nothing was waited for");
       return r;
     }
     r.addText("drew " + std::to_string(frames) + " frames; frame count " +
@@ -282,7 +314,8 @@ void OkMcp::registerEngineTools() {
                GET_LOG_SCHEMA, getLog, OkMcpThread::REQUEST);
   registerTool("jobs",
                "List, read, cancel or wait for long-running jobs started by "
-               "the application.",
+               "the application. Cancel is cooperative: the returned status "
+               "may still be running until the job notices.",
                JOBS_SCHEMA, jobsTool, OkMcpThread::REQUEST);
   registerTool("wait_frames",
                "Wait until N frames have been drawn, so a change has reached "

@@ -1,11 +1,15 @@
 // tests/ok-mcp-engine-tools-test.cpp
+#include "okinawa/mcp/mcp-image.hpp"
 #include "okinawa/mcp/mcp-tools.hpp"
 #include "okinawa/render/render_target.hpp"
 #include "okinawa/utils/jobs.hpp"
 #include "okinawa/utils/logger.hpp"
 #include "test-opengl.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <chrono>
 #include <string>
+#include <thread>
+#include <vector>
 
 namespace {
   bool has(const std::string &text, const std::string &part) {
@@ -108,5 +112,81 @@ TEST_CASE("jobs reports jobs", "[mcp-engine]") {
               "jobs: get needs an id"));
   REQUIRE(has(OkMcp::call("jobs", "{\"action\":\"get\",\"id\":-5}"),
               "jobs: no job -5"));
-  REQUIRE(has(OkMcp::call("wait_frames", "{\"frames\":2}"), "frames"));
+  REQUIRE(has(OkMcp::call("wait_frames", "{\"frames\":2}"),
+              "wait_frames: no render loop is running; nothing was waited "
+              "for"));
+}
+
+namespace {
+  void slowJob(OkJob &job) {
+    while (!job.isCancelled()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+  }
+}  // namespace
+
+TEST_CASE("jobs cancel and wait with a timeout", "[mcp-engine]") {
+  EngineGuard guard;
+  int         id     = OkJobs::start("slow", slowJob);
+  std::string idText = std::to_string(id);
+  REQUIRE(has(OkMcp::call("jobs", "{\"action\":\"wait\",\"id\":" + idText +
+                                      ",\"timeout_seconds\":0.05}"),
+              "running"));
+  REQUIRE_FALSE(
+      has(OkMcp::call("jobs", "{\"action\":\"cancel\",\"id\":" + idText + "}"),
+          "isError\":true"));
+  REQUIRE(has(OkMcp::call("jobs", "{\"action\":\"wait\",\"id\":" + idText +
+                                      ",\"timeout_seconds\":2}"),
+              "cancelled"));
+}
+
+TEST_CASE("get_log filters by type and clamps count", "[mcp-engine]") {
+  EngineGuard guard;
+  OkLogger::clearRecent();
+  OkLogger::warning("TypeA", "first line");
+  OkLogger::warning("TypeB", "second line");
+  std::string out = OkMcp::call("get_log", "{\"type\":\"TypeA\"}");
+  REQUIRE(has(out, "first line"));
+  REQUIRE_FALSE(has(out, "second line"));
+  out = OkMcp::call("get_log", "{\"count\":0}");
+  REQUIRE(has(out, "second line"));
+  REQUIRE_FALSE(has(out, "first line"));
+}
+
+TEST_CASE("view_target caps the output size and checks pixels",
+          "[mcp-engine]") {
+  TestGLFWContext ctx;
+  EngineGuard     guard;
+  OkRenderTarget  big;
+  REQUIRE(big.resize(1100, 1100));
+  REQUIRE(big.setName("test.big"));
+  big.bind();
+  glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+  glClear(GL_COLOR_BUFFER_BIT);
+  big.unbind();
+  REQUIRE(
+      has(OkMcp::call("view_target", "{\"name\":\"test.big\",\"scale\":16}"),
+          "too large (limit 16 Mpx)"));
+  std::string shot = OkMcp::call(
+      "view_target", "{\"name\":\"test.big\",\"scale\":16,\"max_size\":800}");
+  REQUIRE(has(shot, "shown at 800x800"));
+
+  // Pixel content: decode the PNG's source through readPixels of a small one.
+  OkRenderTarget small;
+  REQUIRE(small.resize(4, 4));
+  small.bind();
+  glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+  glClear(GL_COLOR_BUFFER_BIT);
+  small.unbind();
+  std::vector<unsigned char> px;
+  REQUIRE(small.readPixels(px));
+  REQUIRE(px[0] == 0);
+  REQUIRE(px[1] == 255);
+  REQUIRE(px[2] == 0);
+  std::vector<unsigned char> cut;
+  std::vector<unsigned char> big2;
+  REQUIRE(OkMcpImage::crop(px, 4, 4, 1, 1, 2, 2, cut));
+  OkMcpImage::enlarge(cut, 2, 2, 3, big2);
+  REQUIRE(big2.size() == 6u * 6u * 4u);
+  REQUIRE(big2[1] == 255);
 }
