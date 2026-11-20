@@ -1,6 +1,7 @@
 #include "keys.hpp"
 
 #include <array>
+#include <cctype>
 
 #include "../core/gl_config.hpp"  // IWYU pragma: keep
 
@@ -312,4 +313,54 @@ bool OkKeys::isLetterKey(OkKey key) {
  */
 bool OkKeys::isNumberKey(OkKey key) {
   return (key >= OK_KEY_0 && key <= OK_KEY_9);
+}
+
+namespace {
+  // Lower case with spaces, underscores and dashes dropped, so "Left
+  // Shift", "left_shift" and "leftshift" compare equal. A name that is a
+  // lone dash is kept: it is the minus key.
+  std::string squash(const std::string &name) {
+    if (name == "-") {
+      return name;
+    }
+    std::string out;
+    for (size_t i = 0; i < name.size(); i++) {
+      char c = name[i];
+      if (c == ' ' || c == '_' || c == '-') {
+        continue;
+      }
+      out += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return out;
+  }
+}  // namespace
+
+OkKey OkKeys::fromName(const std::string &name) {
+  std::string s = squash(name);
+  if (s.empty()) {
+    return OK_KEY_UNKNOWN;
+  }
+  static const char *const ALIAS_NAMES[] = {
+      "esc",   "return", "grave",  "backtick", "left", "right",
+      "up",    "down",   ".",      "-",        "ctrl", "control",
+      "shift", "alt",    "option", "super",    "cmd",  "command"};
+  static const OkKey ALIAS_KEYS[] = {
+      OK_KEY_ESCAPE,       OK_KEY_ENTER,        OK_KEY_GRAVE_ACCENT,
+      OK_KEY_GRAVE_ACCENT, OK_KEY_LEFT,         OK_KEY_RIGHT,
+      OK_KEY_UP,           OK_KEY_DOWN,         OK_KEY_PERIOD,
+      OK_KEY_MINUS,        OK_KEY_LEFT_CONTROL, OK_KEY_LEFT_CONTROL,
+      OK_KEY_LEFT_SHIFT,   OK_KEY_LEFT_ALT,     OK_KEY_LEFT_ALT,
+      OK_KEY_LEFT_SUPER,   OK_KEY_LEFT_SUPER,   OK_KEY_LEFT_SUPER};
+  size_t aliases = sizeof(ALIAS_NAMES) / sizeof(ALIAS_NAMES[0]);
+  for (size_t i = 0; i < aliases; i++) {
+    if (s == ALIAS_NAMES[i]) {
+      return ALIAS_KEYS[i];
+    }
+  }
+  for (int k = 0; k < OK_KEY_COUNT; k++) {
+    if (squash(getKeyName(static_cast<OkKey>(k))) == s) {
+      return static_cast<OkKey>(k);
+    }
+  }
+  return OK_KEY_UNKNOWN;
 }

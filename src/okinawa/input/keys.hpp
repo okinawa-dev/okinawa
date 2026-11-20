@@ -2,6 +2,7 @@
 #define OK_KEYS_HPP
 
 #include <cstdint>
+#include <string>
 
 /**
  * @brief Enumeration of all possible keyboard keys for the Okinawa engine.
@@ -163,6 +164,15 @@ public:
    * @return The name of the key as a string.
    */
   static const char *getKeyName(OkKey key);
+
+  /**
+   * @brief The key a name means: its getKeyName ("Left Shift"), in any case
+   *        and with spaces, underscores or dashes or none, plus the short
+   *        names agents use (space, esc, return, grave, backtick, left,
+   *        right, up, down, ".", "-", ctrl, shift, alt, super, cmd).
+   * @return OK_KEY_UNKNOWN when nothing matches.
+   */
+  static OkKey fromName(const std::string &name);
 
   /**
    * @brief Check if a key is a modifier key (Shift, Ctrl, Alt, etc.).
