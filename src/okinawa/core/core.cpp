@@ -17,6 +17,7 @@
 #include "../shaders/shaders.hpp"
 #include "../utils/assets.hpp"
 #include "../utils/async_loader.hpp"
+#include "../utils/jobs.hpp"
 #include "../utils/logger.hpp"
 #include "core/camera.hpp"
 #include "gl_config.hpp"
@@ -272,6 +273,7 @@ void OkCore::exit() {
   OkShadowMap::shutdown();
   OkGuiStats::shutdown();
   OkAsyncLoader::shutdown();
+  OkJobs::shutdown();
 
   // Delete scene and input handlers first
   delete _sceneHandler;
