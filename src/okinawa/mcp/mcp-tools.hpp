@@ -166,7 +166,8 @@ public:
   static unsigned long frameCount();
   // True when `frames` frames have been drained after the call, at once
   // when frames <= 0 or the loop is not active. False at once on the loop
-  // thread, which would wait for frames only it can draw.
+  // thread, which would wait for frames only it can draw, and false when
+  // the loop is turned off during the wait.
   static bool waitFrames(int frames, double timeoutSeconds);
 
   // The tools that need no HTTP: view_target, get_log, jobs, wait_frames.

@@ -26,5 +26,7 @@ bool okMcpRegisterRawTool(const std::string     &name,
 
 // How many calls wait in the loop queue (tests).
 size_t okMcpLoopPending();
+// How many threads wait in OkMcp::waitFrames (tests).
+int okMcpFrameWaiters();
 
 #endif  // OK_MCP_INTERNAL_HPP

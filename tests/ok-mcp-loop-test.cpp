@@ -35,6 +35,17 @@ namespace {
 
   const char *const EMPTY = "{\"type\":\"object\",\"properties\":{}}";
 
+  // Waits until `count` threads wait in waitFrames, or two seconds.
+  bool waitFrameWaiters(int count) {
+    for (int i = 0; i < 2000; i++) {
+      if (okMcpFrameWaiters() >= count) {
+        return true;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
+  }
+
   // Waits until `count` calls sit in the loop queue, or two seconds.
   bool waitQueued(size_t count) {
     for (int i = 0; i < 2000; i++) {
@@ -117,16 +128,21 @@ TEST_CASE("A queued call of a tool unregistered before it ran does not run",
 
   // runOnLoop blocks its caller, so the call is dispatched from a thread
   // of its own while this one plays the loop.
+  // Nothing is asserted until the caller is joined.
   std::string answer;
   std::thread caller([&answer]() { answer = OkMcp::dispatch("tick", "{}"); });
-  REQUIRE(waitQueued(1));
-  REQUIRE(OkMcp::unregisterTool("tick"));
+  bool        queued       = waitQueued(1);
+  bool        unregistered = OkMcp::unregisterTool("tick");
+  bool        registered   = true;
   if (reRegister) {
-    REQUIRE(OkMcp::registerTool("tick", "Other.", EMPTY, otherTool));
+    registered = OkMcp::registerTool("tick", "Other.", EMPTY, otherTool);
   }
   OkMcp::drainLoop();
   caller.join();
 
+  REQUIRE(queued);
+  REQUIRE(unregistered);
+  REQUIRE(registered);
   REQUIRE(runs == 0);
   REQUIRE(otherRuns == 0);
   REQUIRE(answer.find("tick: the tool was unregistered before it ran") !=
@@ -136,6 +152,9 @@ TEST_CASE("A queued call of a tool unregistered before it ran does not run",
   OkMcp::setLoopActive(false);
 }
 
+// A crash and TSan target: it asserts nothing about the answers by design,
+// only that calls and listings racing registrations neither crash nor
+// deadlock.
 TEST_CASE("Calls and listings survive tools coming and going", "[mcp-loop]") {
   OkMcp::clear();
   OkMcp::setLoopActive(false);
@@ -146,14 +165,20 @@ TEST_CASE("Calls and listings survive tools coming and going", "[mcp-loop]") {
       OkMcp::toolsListJson();
     } while (!stop);
   });
+  int               refused = 0;
   for (int i = 0; i < 200; i++) {
-    REQUIRE(OkMcp::registerTool("churn", "Comes and goes.", EMPTY, loopTool));
+    if (!OkMcp::registerTool("churn", "Comes and goes.", EMPTY, loopTool)) {
+      refused++;
+    }
     std::this_thread::yield();
-    REQUIRE(OkMcp::unregisterTool("churn"));
+    if (!OkMcp::unregisterTool("churn")) {
+      refused++;
+    }
   }
   stop = true;
   reader.join();
   OkMcp::clear();
+  REQUIRE(refused == 0);
 }
 
 namespace {
@@ -190,14 +215,18 @@ TEST_CASE("Work that throws reaches its caller on either path", "[mcp-loop]") {
     }
   });
   bool              threw = false;
+  std::string       other;
   try {
     OkMcp::runOnLoop(throwBoom, 2.0);
   } catch (const std::runtime_error &e) {
     threw = std::string(e.what()) == "boom";
+  } catch (...) {
+    other = "another exception";
   }
   stop = true;
   loop.join();
   OkMcp::setLoopActive(false);
+  REQUIRE(other == "");
   REQUIRE(threw);
 }
 
@@ -231,14 +260,29 @@ TEST_CASE("Stopping the loop releases queued calls", "[mcp-loop]") {
   std::chrono::steady_clock::time_point start =
       std::chrono::steady_clock::now();
   std::thread caller([&answer]() { answer = OkMcp::runOnLoop(countRun, 5.0); });
-  REQUIRE(waitQueued(1));
+  bool        queued = waitQueued(1);
   OkMcp::setLoopActive(false);
   caller.join();
+  REQUIRE(queued);
   REQUIRE_FALSE(answer);
   REQUIRE(runs == 0);
   REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
   OkMcp::drainLoop();  // a late frame finds nothing to run
   REQUIRE(runs == 0);
+}
+
+TEST_CASE("Stopping the loop ends a wait for frames", "[mcp-loop]") {
+  OkMcp::setLoopActive(true);
+  bool                                  answer = true;
+  std::chrono::steady_clock::time_point start =
+      std::chrono::steady_clock::now();
+  std::thread waiter([&answer]() { answer = OkMcp::waitFrames(1, 5.0); });
+  bool        waiting = waitFrameWaiters(1);
+  OkMcp::setLoopActive(false);
+  waiter.join();
+  REQUIRE(waiting);
+  REQUIRE_FALSE(answer);
+  REQUIRE(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
 }
 
 TEST_CASE("Odd waits answer at once", "[mcp-loop]") {
@@ -260,24 +304,30 @@ TEST_CASE("Odd waits answer at once", "[mcp-loop]") {
 TEST_CASE("Dispatch survives a LOOP tool coming and going", "[mcp-loop]") {
   OkMcp::clear();
   OkMcp::setLoopActive(true);
-  std::atomic<bool>        stop(false);
-  std::atomic<bool>        stopLoop(false);
-  std::atomic<int>         answers(0);
-  std::atomic<int>         unexpected(0);
-  std::mutex               firstMutex;
-  std::string              firstUnexpected;
-  std::thread              loop([&stopLoop]() {
+  std::atomic<bool> stop(false);
+  std::atomic<bool> stopLoop(false);
+  std::atomic<int>  answers(0);
+  std::atomic<int>  unexpected(0);
+  std::mutex        firstMutex;
+  std::string       firstUnexpected;
+  std::thread       loop([&stopLoop]() {
     while (!stopLoop) {
       OkMcp::drainLoop();
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
   });
+  // Threads record what they see; nothing is asserted until all joined.
   std::vector<std::thread> callers;
   for (int t = 0; t < 4; t++) {
     callers.push_back(std::thread(
         [&stop, &answers, &unexpected, &firstMutex, &firstUnexpected]() {
           do {
-            std::string answer = OkMcp::dispatch("churn", "{}");
+            std::string answer;
+            try {
+              answer = OkMcp::dispatch("churn", "{}");
+            } catch (...) {
+              answer = "dispatch threw";
+            }
             answers++;
             if (!expectedChurnAnswer(answer)) {
               unexpected++;
@@ -289,10 +339,15 @@ TEST_CASE("Dispatch survives a LOOP tool coming and going", "[mcp-loop]") {
           } while (!stop);
         }));
   }
+  int refused = 0;
   for (int i = 0; i < 200; i++) {
-    REQUIRE(OkMcp::registerTool("churn", "Comes and goes.", EMPTY, loopTool));
+    if (!OkMcp::registerTool("churn", "Comes and goes.", EMPTY, loopTool)) {
+      refused++;
+    }
     std::this_thread::sleep_for(std::chrono::microseconds(200));
-    REQUIRE(OkMcp::unregisterTool("churn"));
+    if (!OkMcp::unregisterTool("churn")) {
+      refused++;
+    }
   }
   stop = true;
   for (size_t t = 0; t < callers.size(); t++) {
@@ -302,6 +357,7 @@ TEST_CASE("Dispatch survives a LOOP tool coming and going", "[mcp-loop]") {
   loop.join();
   OkMcp::setLoopActive(false);
   OkMcp::clear();
+  REQUIRE(refused == 0);
   INFO("first unexpected answer: " << firstUnexpected);
   REQUIRE(unexpected == 0);
   REQUIRE(answers >= 4);  // every caller answered at least once

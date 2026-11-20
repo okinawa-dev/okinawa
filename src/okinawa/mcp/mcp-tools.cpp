@@ -736,6 +736,7 @@ namespace {
     std::mutex              mutex;
     std::condition_variable drawn;
     unsigned long           count;
+    int                     waiters;  // threads inside waitFrames
   };
 
   // Function-local statics, like the registry's.
@@ -816,6 +817,15 @@ void OkMcp::setLoopActive(bool active) {
       item->state = LOOP_CANCELLED;
     }
     item->changed.notify_all();
+  }
+  if (!active) {
+    // And every wait for frames that will not come. Taking the clock's
+    // mutex orders this after a waiter's check, so no wake-up is lost.
+    FrameClock &clock = frameClock();
+    {
+      std::scoped_lock lock(clock.mutex);
+    }
+    clock.drawn.notify_all();
   }
 }
 
@@ -920,9 +930,20 @@ bool OkMcp::waitFrames(int count, double timeoutSeconds) {
   FrameClock                  &clock = frameClock();
   std::unique_lock<std::mutex> lock(clock.mutex);
   unsigned long target = clock.count + static_cast<unsigned long>(count);
-  return clock.drawn.wait_for(lock, toMs(timeoutSeconds), [&clock, target]() {
-    return clock.count >= target;
+  clock.waiters++;
+  // Lock order here: the clock's mutex, then the loop's (loopIsActive).
+  // Nothing takes them the other way round.
+  clock.drawn.wait_for(lock, toMs(timeoutSeconds), [&clock, target]() {
+    return clock.count >= target || !loopIsActive();
   });
+  clock.waiters--;
+  return clock.count >= target;
+}
+
+int okMcpFrameWaiters() {
+  FrameClock      &clock = frameClock();
+  std::scoped_lock lock(clock.mutex);
+  return clock.waiters;
 }
 
 std::string OkMcp::dispatch(const std::string &name,
