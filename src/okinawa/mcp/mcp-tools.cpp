@@ -5,12 +5,18 @@
 #include "mcp-internal.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <climits>
 #include <cmath>
+#include <condition_variable>
+#include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
+#include <thread>
 
 using nlohmann::json;
 
@@ -237,6 +243,9 @@ namespace {
     OkMcpHandler    handler;     // empty for raw tools
     OkMcpRawHandler rawHandler;  // empty for public tools
     OkMcpThread     thread;
+    // Set at registration, unique per registration: tells a queued call
+    // whether the tool it was queued for is still the one registered.
+    unsigned long generation;
   };
 
   // get_state's own keys: a section may not replace them. Keep in sync
@@ -255,7 +264,7 @@ namespace {
     return m;
   }
 
-  std::vector<ToolEntry> &toolList() {
+  std::vector<ToolEntry> &registeredTools() {
     static std::vector<ToolEntry> list;
     return list;
   }
@@ -265,37 +274,51 @@ namespace {
     return list;
   }
 
-  // An object with object "properties" whose values are objects, and a
-  // "required" (if any) that lists only declared names.
-  bool schemaIsUsable(const json &schema) {
-    if (!schema.is_object() || !schema.contains("properties") ||
-        !schema["properties"].is_object()) {
-      return false;
+  // Counts registrations under the registry lock; never reused.
+  unsigned long lastGeneration = 0;
+
+  // "" for an object with object "properties" whose values are objects,
+  // and a "required" (if any) that lists only declared names; otherwise
+  // what is wrong.
+  std::string schemaProblem(const json &schema) {
+    if (!schema.is_object()) {
+      return "schema is not a JSON object";
+    }
+    if (!schema.contains("properties") || !schema["properties"].is_object()) {
+      return "schema has no object \"properties\"";
     }
     const json &props = schema["properties"];
     for (json::const_iterator it = props.begin(); it != props.end(); ++it) {
       if (!it.value().is_object()) {
-        return false;
+        return "schema property " + it.key() +
+               " is not an object (property values must be objects)";
       }
     }
     if (schema.contains("required")) {
       const json &required = schema["required"];
       if (!required.is_array()) {
-        return false;
+        return "schema \"required\" is not an array of strings";
       }
+      std::string undeclared;
       for (size_t i = 0; i < required.size(); i++) {
-        if (!required[i].is_string() ||
-            !props.contains(required[i].get<std::string>())) {
-          return false;
+        if (!required[i].is_string()) {
+          return "schema \"required\" is not an array of strings";
+        }
+        std::string key = required[i].get<std::string>();
+        if (!props.contains(key)) {
+          undeclared += (undeclared.empty() ? "" : ", ") + key;
         }
       }
+      if (!undeclared.empty()) {
+        return "schema required names undeclared " + undeclared;
+      }
     }
-    return true;
+    return "";
   }
 
   int findTool(const std::string &name) {
-    for (size_t i = 0; i < toolList().size(); i++) {
-      if (toolList()[i].name == name) {
+    for (size_t i = 0; i < registeredTools().size(); i++) {
+      if (registeredTools()[i].name == name) {
         return static_cast<int>(i);
       }
     }
@@ -305,10 +328,12 @@ namespace {
   bool addTool(const ToolEntry &entry) {
     std::scoped_lock lock(registryMutex());
     if (entry.name.empty() || findTool(entry.name) >= 0 ||
-        !schemaIsUsable(entry.schema)) {
+        !schemaProblem(entry.schema).empty()) {
       return false;
     }
-    toolList().push_back(entry);
+    lastGeneration++;
+    registeredTools().push_back(entry);
+    registeredTools().back().generation = lastGeneration;
     return true;
   }
 
@@ -488,8 +513,16 @@ namespace {
     if (i < 0) {
       return false;
     }
-    out = toolList()[static_cast<size_t>(i)];
+    out = registeredTools()[static_cast<size_t>(i)];
     return true;
+  }
+
+  // True while the tool `name` is still the registration `generation`.
+  bool stillRegistered(const std::string &name, unsigned long generation) {
+    std::scoped_lock lock(registryMutex());
+    int              i = findTool(name);
+    return i >= 0 &&
+           registeredTools()[static_cast<size_t>(i)].generation == generation;
   }
 
 }  // namespace
@@ -532,7 +565,7 @@ bool OkMcp::unregisterTool(const std::string &name) {
   if (i < 0) {
     return false;
   }
-  toolList().erase(toolList().begin() + i);
+  registeredTools().erase(registeredTools().begin() + i);
   return true;
 }
 
@@ -544,8 +577,8 @@ bool OkMcp::hasTool(const std::string &name) {
 std::vector<std::string> OkMcp::toolNames() {
   std::scoped_lock         lock(registryMutex());
   std::vector<std::string> names;
-  for (size_t i = 0; i < toolList().size(); i++) {
-    names.push_back(toolList()[i].name);
+  for (size_t i = 0; i < registeredTools().size(); i++) {
+    names.push_back(registeredTools()[i].name);
   }
   return names;
 }
@@ -553,11 +586,11 @@ std::vector<std::string> OkMcp::toolNames() {
 std::string OkMcp::toolsListJson() {
   std::scoped_lock lock(registryMutex());
   json             list = json::array();
-  for (size_t i = 0; i < toolList().size(); i++) {
+  for (size_t i = 0; i < registeredTools().size(); i++) {
     json one;
-    one["name"]        = toolList()[i].name;
-    one["description"] = toolList()[i].description;
-    one["inputSchema"] = toolList()[i].schema;
+    one["name"]        = registeredTools()[i].name;
+    one["description"] = registeredTools()[i].description;
+    one["inputSchema"] = registeredTools()[i].schema;
     list.push_back(one);
   }
   return list.dump();
@@ -626,8 +659,12 @@ std::string OkMcp::stateJson() {
 std::string OkMcp::validate(const std::string &inputSchemaJson,
                             const std::string &argumentsJson) {
   json schema = json::parse(inputSchemaJson, nullptr, false);
-  if (schema.is_discarded() || !schemaIsUsable(schema)) {
-    return "schema is not an object with properties";
+  if (schema.is_discarded()) {
+    return "schema is not JSON";
+  }
+  std::string problem = schemaProblem(schema);
+  if (!problem.empty()) {
+    return problem;
   }
   json        args;
   std::string why = parseArguments(argumentsJson, args);
@@ -648,6 +685,180 @@ std::string OkMcp::call(const std::string &name,
 
 void OkMcp::clear() {
   std::scoped_lock lock(registryMutex());
-  toolList().clear();
+  registeredTools().clear();
   sectionList().clear();
+}
+
+// ---------------------------------------------------------------------------
+// Loop queue
+// ---------------------------------------------------------------------------
+
+namespace {
+
+  // QUEUED -> RUNNING -> DONE, or QUEUED -> CANCELLED. The waiter and the
+  // drainer both move it under the item's mutex, so a call is either
+  // cancelled before it starts or run to the end -- never answered as a
+  // timeout and then run anyway, which is what the old queue did.
+  enum LoopState {
+    LOOP_QUEUED,
+    LOOP_RUNNING,
+    LOOP_DONE,
+    LOOP_CANCELLED
+  };
+
+  struct LoopItem {
+    std::function<void()>   work;
+    std::mutex              mutex;
+    std::condition_variable changed;
+    LoopState               state;
+  };
+
+  typedef std::deque<std::shared_ptr<LoopItem>> LoopQueue;
+
+  // Guards loopQueue() and loopThread().
+  std::mutex &queueMutex() {
+    static std::mutex m;
+    return m;
+  }
+
+  LoopQueue &loopQueue() {
+    static LoopQueue q;
+    return q;
+  }
+
+  // The thread that last drained the queue.
+  std::thread::id &loopThread() {
+    static std::thread::id id;
+    return id;
+  }
+
+  std::atomic<bool>       loopActive(false);
+  std::mutex              frameMutex;
+  std::condition_variable frameDrawn;
+  unsigned long           frames = 0;
+
+  std::chrono::milliseconds toMs(double seconds) {
+    return std::chrono::milliseconds(static_cast<long>(seconds * 1000.0));
+  }
+
+  bool onLoopThread() {
+    std::scoped_lock lock(queueMutex());
+    return std::this_thread::get_id() == loopThread();
+  }
+
+}  // namespace
+
+size_t okMcpLoopPending() {
+  std::scoped_lock lock(queueMutex());
+  return loopQueue().size();
+}
+
+void OkMcp::setLoopActive(bool active) {
+  std::scoped_lock lock(queueMutex());
+  // The next drain names the loop thread again.
+  loopThread() = std::thread::id();
+  loopActive   = active;
+}
+
+bool OkMcp::runOnLoop(const std::function<void()> &work,
+                      double                       timeoutSeconds) {
+  if (!loopActive || onLoopThread()) {
+    work();
+    return true;
+  }
+  std::shared_ptr<LoopItem> item(new LoopItem());
+  item->work  = work;
+  item->state = LOOP_QUEUED;
+  {
+    std::scoped_lock lock(queueMutex());
+    loopQueue().push_back(item);
+  }
+  std::unique_lock<std::mutex> lock(item->mutex);
+  if (item->changed.wait_for(lock, toMs(timeoutSeconds),
+                             [item]() { return item->state == LOOP_DONE; })) {
+    return true;
+  }
+  if (item->state == LOOP_QUEUED) {
+    item->state = LOOP_CANCELLED;
+    return false;
+  }
+  // Started: a frame cannot be stopped halfway, so wait for its end.
+  item->changed.wait(lock, [item]() { return item->state == LOOP_DONE; });
+  return true;
+}
+
+void OkMcp::drainLoop() {
+  LoopQueue local;
+  {
+    std::scoped_lock lock(queueMutex());
+    loopThread() = std::this_thread::get_id();
+    local.swap(loopQueue());
+  }
+  for (size_t i = 0; i < local.size(); i++) {
+    std::shared_ptr<LoopItem> item = local[i];
+    {
+      std::scoped_lock lock(item->mutex);
+      if (item->state != LOOP_QUEUED) {
+        continue;
+      }
+      item->state = LOOP_RUNNING;
+    }
+    try {
+      item->work();
+    } catch (...) {
+      // Handlers catch their own; this keeps a stray throw off the loop.
+    }
+    {
+      std::scoped_lock lock(item->mutex);
+      item->state = LOOP_DONE;
+    }
+    item->changed.notify_all();
+  }
+  {
+    std::scoped_lock lock(frameMutex);
+    frames++;
+  }
+  frameDrawn.notify_all();
+}
+
+unsigned long OkMcp::frameCount() {
+  std::scoped_lock lock(frameMutex);
+  return frames;
+}
+
+bool OkMcp::waitFrames(int count, double timeoutSeconds) {
+  if (!loopActive) {
+    return true;
+  }
+  std::unique_lock<std::mutex> lock(frameMutex);
+  unsigned long target = frames + static_cast<unsigned long>(count);
+  return frameDrawn.wait_for(lock, toMs(timeoutSeconds),
+                             [target]() { return frames >= target; });
+}
+
+std::string OkMcp::dispatch(const std::string &name,
+                            const std::string &argumentsJson) {
+  ToolEntry entry;
+  if (!copyEntry(name, entry)) {
+    return errorJson("unknown tool: " + name).dump();
+  }
+  if (entry.thread == OkMcpThread::REQUEST) {
+    return runEntry(entry, argumentsJson).dump();
+  }
+  std::shared_ptr<json> result(new json());
+  bool                  ran = runOnLoop([entry, argumentsJson, result]() {
+    // The tool may have gone, or been replaced, while the call waited.
+    if (!stillRegistered(entry.name, entry.generation)) {
+      *result =
+          errorJson(entry.name + ": the tool was unregistered before it ran");
+      return;
+    }
+    *result = runEntry(entry, argumentsJson);
+  });
+  if (!ran) {
+    return errorJson(name + ": timed out before it started (is the app "
+                            "rendering?); it did not run")
+        .dump();
+  }
+  return result->dump();
 }

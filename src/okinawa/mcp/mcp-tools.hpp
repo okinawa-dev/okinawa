@@ -111,8 +111,12 @@ public:
                            const std::string  &inputSchemaJson,
                            const OkMcpHandler &handler,
                            OkMcpThread         thread = OkMcpThread::LOOP);
-  static bool unregisterTool(const std::string &name);
-  static bool hasTool(const std::string &name);
+  // A LOOP call queued before the tool was unregistered (or unregistered
+  // and registered again) does not run its handler; it answers an error.
+  // A REQUEST handler, or a LOOP handler already running, may still be
+  // running when this returns.
+  static bool                     unregisterTool(const std::string &name);
+  static bool                     hasTool(const std::string &name);
   static std::vector<std::string> toolNames();
   // [{"name","description","inputSchema"}...] for tools/list.
   static std::string toolsListJson();
@@ -145,7 +149,8 @@ public:
   static bool runOnLoop(const std::function<void()> &work,
                         double timeoutSeconds = LOOP_WAIT_SECONDS);
   // The engine loop calls this once a frame, before the swap.
-  static void          drainLoop();
+  static void drainLoop();
+  // Also forgets which thread drained last; the next drainLoop names it.
   static void          setLoopActive(bool active);
   static unsigned long frameCount();
   // True when `frames` frames have been drained after the call.

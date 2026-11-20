@@ -24,4 +24,7 @@ bool okMcpRegisterRawTool(const std::string     &name,
                           const nlohmann::json  &inputSchema,
                           const OkMcpRawHandler &handler, OkMcpThread thread);
 
+// How many calls wait in the loop queue (tests).
+size_t okMcpLoopPending();
+
 #endif  // OK_MCP_INTERNAL_HPP

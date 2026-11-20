@@ -313,3 +313,20 @@ TEST_CASE("State sections can be refused and removed", "[mcp-tools]") {
   REQUIRE(OkMcp::stateJson() == "{}");
   OkMcp::clear();
 }
+
+TEST_CASE("A bad schema is named for what is wrong with it", "[mcp-tools]") {
+  REQUIRE(OkMcp::validate("not json", "{}") == "schema is not JSON");
+  REQUIRE(OkMcp::validate("[]", "{}") == "schema is not a JSON object");
+  REQUIRE(OkMcp::validate("{\"type\":\"object\"}", "{}") ==
+          "schema has no object \"properties\"");
+  REQUIRE(OkMcp::validate("{\"properties\":{\"x\":3}}", "{}") ==
+          "schema property x is not an object (property values must be "
+          "objects)");
+  REQUIRE(OkMcp::validate("{\"properties\":{},\"required\":\"x\"}", "{}") ==
+          "schema \"required\" is not an array of strings");
+  REQUIRE(OkMcp::validate("{\"properties\":{},\"required\":[1]}", "{}") ==
+          "schema \"required\" is not an array of strings");
+  REQUIRE(OkMcp::validate("{\"properties\":{\"x\":{}},\"required\":[\"x\","
+                          "\"y\"]}",
+                          "{}") == "schema required names undeclared y");
+}
