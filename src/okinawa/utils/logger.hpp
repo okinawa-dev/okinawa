@@ -4,11 +4,21 @@
 #include <cstdint>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 enum class LogLevel : std::uint8_t {
   Info,
   Warning,
   Error
+};
+
+// One line the logger printed, kept so a running app can be asked what
+// it said (the get_log tool).
+struct OkLogEntry {
+  double      unixSeconds;
+  LogLevel    level;
+  std::string type;
+  std::string message;
 };
 
 class OkLogger {
@@ -32,6 +42,14 @@ public:
   static bool isLogTypeEnabled(const std::string &type);
   static void enableAllLogTypes();
   static void disableAllLogTypes();
+
+  // How many printed lines are kept in memory.
+  static const int RECENT_LINES = 1000;
+  // The last `count` kept lines at `minLevel` or above, of `type` when it
+  // is not empty, oldest first. Safe from any thread.
+  static std::vector<OkLogEntry> recent(int count, LogLevel minLevel,
+                                        const std::string &type);
+  static void                    clearRecent();
 
 private:
   static std::unordered_map<std::string, bool> logTypeFilters;

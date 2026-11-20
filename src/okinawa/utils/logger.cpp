@@ -1,8 +1,10 @@
 #include "logger.hpp"
 #include <chrono>
 #include <ctime>
+#include <deque>
 #include <iomanip>
 #include <iostream>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -76,6 +78,20 @@ namespace {
       return RESET_COLOR;
     }
   }
+
+  /**
+   * @brief The ring of recent lines and its mutex, created on first use so
+   *        logging during static initialisation of other units is safe.
+   */
+  struct RecentRing {
+    std::mutex             mutex;
+    std::deque<OkLogEntry> lines;
+  };
+
+  RecentRing &recentRing() {
+    static RecentRing ring;
+    return ring;
+  }
 }  // namespace
 
 /**
@@ -99,6 +115,21 @@ void OkLogger::log(LogLevel level, const std::string &type,
   }
 
   std::cerr << message << RESET_COLOR << '\n';
+
+  OkLogEntry entry;
+  entry.unixSeconds = std::chrono::duration<double>(
+                          std::chrono::system_clock::now().time_since_epoch())
+                          .count();
+  entry.level       = level;
+  entry.type        = type;
+  entry.message     = message;
+
+  RecentRing      &ring = recentRing();
+  std::scoped_lock lock(ring.mutex);
+  ring.lines.push_back(entry);
+  while (static_cast<int>(ring.lines.size()) > RECENT_LINES) {
+    ring.lines.pop_front();
+  }
 }
 
 /**
@@ -198,4 +229,42 @@ void OkLogger::enableAllLogTypes() {
 void OkLogger::disableAllLogTypes() {
   defaultLogTypeEnabled = false;
   logTypeFilters.clear();
+}
+
+/**
+ * @brief The last kept lines, filtered, oldest first.
+ * @param count Maximum number of lines to return.
+ * @param minLevel Lowest level to include.
+ * @param type Only lines of this type when not empty.
+ */
+std::vector<OkLogEntry> OkLogger::recent(int count, LogLevel minLevel,
+                                         const std::string &type) {
+  RecentRing             &ring = recentRing();
+  std::scoped_lock        lock(ring.mutex);
+  std::vector<OkLogEntry> picked;
+  for (int i = static_cast<int>(ring.lines.size()) - 1;
+       i >= 0 && static_cast<int>(picked.size()) < count; i--) {
+    const OkLogEntry &e = ring.lines[static_cast<size_t>(i)];
+    if (static_cast<int>(e.level) < static_cast<int>(minLevel)) {
+      continue;
+    }
+    if (!type.empty() && e.type != type) {
+      continue;
+    }
+    picked.push_back(e);
+  }
+  std::vector<OkLogEntry> oldestFirst;
+  for (int i = static_cast<int>(picked.size()) - 1; i >= 0; i--) {
+    oldestFirst.push_back(picked[static_cast<size_t>(i)]);
+  }
+  return oldestFirst;
+}
+
+/**
+ * @brief Forget all kept lines.
+ */
+void OkLogger::clearRecent() {
+  RecentRing      &ring = recentRing();
+  std::scoped_lock lock(ring.mutex);
+  ring.lines.clear();
 }
