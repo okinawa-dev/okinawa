@@ -1,20 +1,25 @@
 #include "okinawa/utils/jobs.hpp"
+#include "okinawa/utils/logger.hpp"
 #include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
+#include <limits>
+#include <memory>
 #include <stdexcept>
 #include <thread>
 
 namespace {
-  // Every test starts and ends with no jobs, even when a REQUIRE fails
-  // halfway: the destructor cancels and joins whatever is still running,
-  // so no joinable std::thread outlives the test.
+  // Every test starts and ends with no jobs and the registry open, even
+  // when a REQUIRE fails halfway: the destructor cancels and joins whatever
+  // is still running, so no joinable std::thread outlives the test.
   struct JobsGuard {
     JobsGuard() {
       OkJobs::shutdown();
+      OkJobs::reopen();
     }
     ~JobsGuard() {
       OkJobs::shutdown();
+      OkJobs::reopen();
     }
   };
 
@@ -31,12 +36,23 @@ namespace {
     throw std::runtime_error("no reference images");
   }
   void silent(OkJob & /*job*/) {}
-  // Succeeds, then keeps running until cancelled.
-  void succeedThenLinger(OkJob &job) {
+  // Succeeds, keeps running until cancelled, then says it has returned.
+  std::atomic<bool> lingerReturned(false);
+  void              succeedThenLinger(OkJob &job) {
     job.succeed("{\"done\":true}");
     while (!job.isCancelled()) {
       std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
+    lingerReturned = true;
+  }
+
+  bool waitForFlag(const std::atomic<bool> &flag) {
+    std::chrono::steady_clock::time_point limit =
+        std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!flag && std::chrono::steady_clock::now() < limit) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return flag;
   }
 
   std::atomic<int> selfWaitResult(-1);
@@ -108,12 +124,15 @@ TEST_CASE("A job that says nothing succeeds", "[jobs]") {
 
 TEST_CASE("A cancelled job that already succeeded keeps its result", "[jobs]") {
   JobsGuard guard;
-  int       id    = OkJobs::start("linger", succeedThenLinger);
-  bool      ended = OkJobs::wait(id, 2.0);
+  lingerReturned = false;
+  int  id        = OkJobs::start("linger", succeedThenLinger);
+  bool ended     = OkJobs::wait(id, 2.0);
   REQUIRE(ended);
+  // The cancel arrives while the work still runs; whatever runJob does
+  // once it returns, the job has already ended as succeeded.
   REQUIRE(OkJobs::cancel(id));
-  // Give the work time to see the cancel and return through runJob.
-  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  bool returned = waitForFlag(lingerReturned);
+  REQUIRE(returned);
   OkJobInfo info;
   REQUIRE(OkJobs::get(id, info));
   REQUIRE(info.status == "succeeded");
@@ -137,6 +156,7 @@ TEST_CASE("Shutdown can be called twice and from inside a job", "[jobs]") {
   REQUIRE(OkJobs::list().empty());
   OkJobInfo info;
   REQUIRE_FALSE(OkJobs::get(id, info));
+  OkJobs::reopen();
 
   insideShutdownDone = false;
   OkJobs::start("inside", shutsDownFromInside);
@@ -172,4 +192,67 @@ TEST_CASE("Unknown jobs are reported as such", "[jobs]") {
   REQUIRE(OkJobs::wait(999999, 0.01));  // nothing to wait for
   OkJobs::shutdown();
   REQUIRE(OkJobs::list().empty());
+}
+
+TEST_CASE("A shut down registry refuses new jobs until reopened", "[jobs]") {
+  JobsGuard guard;
+  OkJobs::shutdown();
+  OkLogger::clearRecent();
+  int refused = OkJobs::start("late", quick);
+  REQUIRE(refused == 0);
+  REQUIRE(OkJobs::list().empty());
+  std::vector<OkLogEntry> errors =
+      OkLogger::recent(10, LogLevel::Error, "Jobs");
+  REQUIRE(errors.size() == 1);
+  REQUIRE(errors[0].message.find("late") != std::string::npos);
+
+  OkJobs::reopen();
+  int  id    = OkJobs::start("again", quick);
+  bool ended = OkJobs::wait(id, 2.0);
+  REQUIRE(id > 0);
+  REQUIRE(ended);
+}
+
+TEST_CASE("Shutdown names the jobs still running", "[jobs]") {
+  JobsGuard guard;
+  OkJobs::start("still-going", slowUntilCancelled);
+  OkLogger::clearRecent();
+  OkJobs::shutdown();
+  std::vector<OkLogEntry> warnings =
+      OkLogger::recent(10, LogLevel::Warning, "Jobs");
+  REQUIRE(warnings.size() == 1);
+  REQUIRE(warnings[0].message.find("still-going") != std::string::npos);
+}
+
+TEST_CASE("What the work captured is released before the end is seen",
+          "[jobs]") {
+  JobsGuard            guard;
+  std::shared_ptr<int> held(new int(7));
+  std::weak_ptr<int>   observed = held;
+  OkJobs::Work         work     = [held](OkJob             &/*job*/) {
+    // Captures held; does nothing else, so runJob ends the job.
+    (void)held;
+  };
+  held.reset();
+  int id       = OkJobs::start("capture", work);
+  work         = nullptr;
+  bool ended   = OkJobs::wait(id, 2.0);
+  bool expired = observed.expired();
+  REQUIRE(ended);
+  REQUIRE(expired);
+}
+
+TEST_CASE("A NaN or negative timeout does not wait", "[jobs]") {
+  JobsGuard guard;
+  int       id = OkJobs::start("long", slowUntilCancelled);
+  std::chrono::steady_clock::time_point before =
+      std::chrono::steady_clock::now();
+  bool   nanEnded = OkJobs::wait(id, std::numeric_limits<double>::quiet_NaN());
+  bool   negEnded = OkJobs::wait(id, -5.0);
+  double spent =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - before)
+          .count();
+  REQUIRE_FALSE(nanEnded);
+  REQUIRE_FALSE(negEnded);
+  REQUIRE(spent < 1.0);
 }

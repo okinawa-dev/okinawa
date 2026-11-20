@@ -1,21 +1,27 @@
 #include "jobs.hpp"
 
+#include "logger.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <exception>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <thread>
 
 struct OkJobState {
-  int                                   id;
-  std::string                           name;
-  std::mutex                            mutex;
-  std::condition_variable               ended;
-  std::atomic<bool>                     cancel;
-  bool                                  finished;
+  int                     id;
+  std::string             name;
+  std::mutex              mutex;
+  std::condition_variable ended;
+  std::atomic<bool>       cancel;
+  bool                    finished;
+  // Set by runJob as its very last step: the thread is about to return,
+  // so joining it cannot block for longer than that.
+  bool                                  returned;
   std::string                           status;
   float                                 progress;
   std::string                           text;
@@ -31,15 +37,32 @@ namespace {
     std::shared_ptr<std::thread> thread;
   };
 
-  // Function-local so it exists before any static initialiser elsewhere
-  // could start a job.
+  struct JobRegistry;
+  void shutdownRegistry(JobRegistry &r, bool logRunning);
+
+  // Function-local (see registry()) so it exists before any static
+  // initialiser elsewhere could start a job.
   struct JobRegistry {
     std::mutex              mutex;
     std::map<int, JobEntry> jobs;
     int                     nextId;
+    bool                    closed;
 
     JobRegistry() {
       nextId = 1;
+      closed = false;
+    }
+
+    // An application that leaves main without OkCore::exit would destroy
+    // still-joinable threads here, and that is std::terminate. Same reason
+    // as OkAsyncLoader's WorkerReaper. Nothing is logged: the logger may
+    // already be gone. A destructor that throws during static teardown is
+    // the same abort, so whatever shutdown runs into stops here.
+    ~JobRegistry() {
+      try {
+        shutdownRegistry(*this, false);
+      } catch (...) {  // NOLINT(bugprone-empty-catch)
+      }
     }
   };
 
@@ -59,29 +82,33 @@ namespace {
     s.ended.notify_all();
   }
 
-  void runJob(std::shared_ptr<OkJobState> state, OkJobs::Work work) {
+  void runJob(std::shared_ptr<OkJobState>   state,
+              std::shared_ptr<OkJobs::Work> work) {
     OkJob job(state);
     try {
-      work(job);
+      (*work)(job);
     } catch (const std::exception &e) {
       job.fail(e.what());
     } catch (...) {
       job.fail("unknown exception");
     }
-    // Whatever the work captured is released before the job is seen to end.
-    work = nullptr;
+    // The only owner of the work: start() moved it into this thread, and
+    // std::thread moves its arguments into the call. Whatever the work
+    // captured is released here, before the end is signalled below.
+    work.reset();
     // The default summary and status are decided under one lock, so a waiter
     // woken by the end reads a complete result.
     std::scoped_lock lock(state->mutex);
-    if (state->finished) {
-      return;
+    if (!state->finished) {
+      bool cancelled = state->cancel;
+      if (!cancelled && state->summary.empty()) {
+        state->summary = "{}";
+      }
+      finishLocked(*state, cancelled ? "cancelled" : "succeeded");
     }
-    bool cancelled = state->cancel;
-    if (!cancelled && state->summary.empty()) {
-      state->summary = "{}";
-    }
-    finishLocked(*state, cancelled ? "cancelled" : "succeeded");
-    // Nothing runs after this but releasing the lock and the state.
+    // Last step: nothing runs after this but releasing the lock and the
+    // state, so prune may join this thread.
+    state->returned = true;
   }
 
   OkJobInfo infoOf(OkJobState &s) {
@@ -100,10 +127,10 @@ namespace {
     return info;
   }
 
-  // Moves the jobs that ended long enough ago out of the registry into
-  // `stale`. Caller holds the registry mutex and joins `stale` after
-  // releasing it: work may go on after succeed() and may itself call into
-  // OkJobs, so a thread is never joined under the registry lock.
+  // Moves the jobs that ended long enough ago and whose work has returned
+  // out of the registry into `stale`. A job that ended but whose work goes
+  // on after succeed() stays until a later prune or shutdown. Caller holds
+  // the registry mutex and joins `stale` after releasing it.
   void prune(std::vector<JobEntry> &stale) {
     std::map<int, JobEntry>              &jobs = registry().jobs;
     std::chrono::steady_clock::time_point now =
@@ -114,7 +141,7 @@ namespace {
       bool        expired = false;
       {
         std::scoped_lock lock(s.mutex);
-        expired = s.finished &&
+        expired = s.finished && s.returned &&
                   std::chrono::duration<double>(now - s.endedAt).count() >
                       OkJobs::KEEP_FINISHED_SECONDS;
       }
@@ -132,16 +159,65 @@ namespace {
   void joinAll(std::vector<JobEntry> &entries) {
     std::thread::id self = std::this_thread::get_id();
     for (size_t i = 0; i < entries.size(); i++) {
-      std::thread &t = *entries[i].thread;
-      if (!t.joinable()) {
+      if (!entries[i].thread || !entries[i].thread->joinable()) {
         continue;
       }
+      std::thread &t = *entries[i].thread;
       if (t.get_id() == self) {
         t.detach();
       } else {
         t.join();
       }
     }
+  }
+
+  // Next id not in use, from 1 up, wrapping before int overflows. Caller
+  // holds the registry mutex.
+  int nextFreeId(JobRegistry &r) {
+    for (;;) {
+      int id = r.nextId;
+      if (r.nextId == std::numeric_limits<int>::max()) {
+        r.nextId = 1;
+      } else {
+        r.nextId++;
+      }
+      if (r.jobs.find(id) == r.jobs.end()) {
+        return id;
+      }
+    }
+  }
+
+  void shutdownRegistry(JobRegistry &r, bool logRunning) {
+    std::vector<JobEntry> all;
+    {
+      std::scoped_lock lock(r.mutex);
+      r.closed = true;
+      for (std::map<int, JobEntry>::iterator it = r.jobs.begin();
+           it != r.jobs.end(); it++) {
+        all.push_back(it->second);
+      }
+      r.jobs.clear();
+    }
+    std::string running;
+    for (size_t i = 0; i < all.size(); i++) {
+      OkJobState &s = *all[i].state;
+      s.cancel      = true;
+      if (logRunning) {
+        std::scoped_lock lock(s.mutex);
+        if (!s.finished) {
+          if (!running.empty()) {
+            running += ", ";
+          }
+          running += s.name + " (" + std::to_string(s.id) + ")";
+        }
+      }
+    }
+    if (!running.empty()) {
+      OkLogger::warning("Jobs", "Shutting down, waiting for jobs still "
+                                "running: " +
+                                    running);
+    }
+    joinAll(all);
   }
 
   std::shared_ptr<OkJobState> find(int id) {
@@ -202,25 +278,38 @@ int OkJobs::start(const std::string &name, const Work &work) {
   state->name      = name;
   state->cancel    = false;
   state->finished  = false;
+  state->returned  = false;
   state->status    = "running";
   state->progress  = 0.0f;
   state->startedAt = std::chrono::steady_clock::now();
+  std::shared_ptr<Work> shared(new Work(work));
   std::vector<JobEntry> stale;
   int                   id = 0;
   {
     JobRegistry     &r = registry();
     std::scoped_lock lock(r.mutex);
-    prune(stale);
-    id        = r.nextId;
+    if (r.closed) {
+      OkLogger::error("Jobs",
+                      "Refused to start '" + name + "': jobs were shut down");
+      return 0;
+    }
+    id        = nextFreeId(r);
     state->id = id;
-    r.nextId++;
-    JobEntry entry;
-    entry.state = state;
-    // The thread starts after the id is set; runJob never takes the
-    // registry lock, so starting it under that lock is safe.
-    entry.thread =
-        std::shared_ptr<std::thread>(new std::thread(runJob, state, work));
-    r.jobs[id] = entry;
+    // The entry goes in before the thread exists, so nothing that can throw
+    // runs while a joinable thread is held: if the thread cannot be made,
+    // the entry is taken out again and nothing is left behind.
+    JobEntry &entry = r.jobs[id];
+    entry.state     = state;
+    try {
+      // runJob never takes the registry lock, so starting it under that
+      // lock is safe. The work is moved in: the thread is its only owner.
+      entry.thread = std::shared_ptr<std::thread>(
+          new std::thread(runJob, state, std::move(shared)));
+    } catch (...) {
+      r.jobs.erase(id);
+      throw;
+    }
+    prune(stale);
   }
   joinAll(stale);
   return id;
@@ -269,27 +358,31 @@ bool OkJobs::wait(int id, double timeoutSeconds) {
   if (!state) {
     return true;
   }
-  // Clamped so the deadline never overflows the clock.
-  double seconds = std::min(std::max(timeoutSeconds, 0.0), 86400.0);
-  std::chrono::milliseconds timeout(static_cast<long long>(seconds * 1000.0));
+  // NaN and negatives do not wait; the clamp keeps the deadline from
+  // overflowing the clock.
+  double seconds = 0.0;
+  if (timeoutSeconds > 0.0) {
+    seconds = std::min(timeoutSeconds, 86400.0);
+  }
+  std::chrono::steady_clock::time_point deadline =
+      std::chrono::steady_clock::now() +
+      std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+          std::chrono::duration<double>(seconds));
   std::unique_lock<std::mutex> lock(state->mutex);
-  return state->ended.wait_for(lock, timeout,
-                               [&state]() { return state->finished; });
+  while (!state->finished) {
+    if (state->ended.wait_until(lock, deadline) == std::cv_status::timeout) {
+      return state->finished;
+    }
+  }
+  return true;
 }
 
 void OkJobs::shutdown() {
-  std::vector<JobEntry> all;
-  {
-    JobRegistry     &r = registry();
-    std::scoped_lock lock(r.mutex);
-    for (std::map<int, JobEntry>::iterator it = r.jobs.begin();
-         it != r.jobs.end(); it++) {
-      all.push_back(it->second);
-    }
-    r.jobs.clear();
-  }
-  for (size_t i = 0; i < all.size(); i++) {
-    all[i].state->cancel = true;
-  }
-  joinAll(all);
+  shutdownRegistry(registry(), true);
+}
+
+void OkJobs::reopen() {
+  JobRegistry     &r = registry();
+  std::scoped_lock lock(r.mutex);
+  r.closed = false;
 }

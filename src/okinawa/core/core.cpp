@@ -263,6 +263,11 @@ void OkCore::askForExit() {
 void OkCore::exit() {
   OkLogger::info("Core", "Exiting engine...");
 
+  // Jobs first: their work may still ask the loop or other subsystems for
+  // something, so every job is cancelled and has returned before anything
+  // it could reach is torn down.
+  OkJobs::shutdown();
+
   // Destroy the GUI internal items while the GL context is still alive
   OkConsole::shutdown();
   OkInputNotice::shutdown();
@@ -273,7 +278,6 @@ void OkCore::exit() {
   OkShadowMap::shutdown();
   OkGuiStats::shutdown();
   OkAsyncLoader::shutdown();
-  OkJobs::shutdown();
 
   // Delete scene and input handlers first
   delete _sceneHandler;
