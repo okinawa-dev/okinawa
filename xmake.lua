@@ -114,6 +114,9 @@ target("okinawa_test")
     add_includedirs("tests")
     add_deps("okinawa")
     add_packages("catch2", "nlohmann_json")  -- MCP internals tests read JSON
+    -- The same MCP choice as the library, so a forced --mcp in a release
+    -- mode compiles the server tests too instead of leaving them out.
+    add_options("mcp", "no-mcp")
     -- Tests read data files by project-relative paths (e.g. tests/test-file.txt).
     set_rundir("$(projectdir)")
     add_tests("default")
