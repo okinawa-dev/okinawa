@@ -2,6 +2,7 @@
 #ifndef OK_MCP_IMAGE_HPP
 #define OK_MCP_IMAGE_HPP
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -28,7 +29,9 @@ public:
                    int height, int x, int y, int cropWidth, int cropHeight,
                    std::vector<unsigned char> &out);
   // Shrinks so the longest side is at most maxSide, averaging boxes;
-  // copies unchanged when it already fits or maxSide <= 0.
+  // copies unchanged when it already fits or maxSide <= 0; gives an empty
+  // 0 x 0 result for a non-positive size or a short buffer. `out` must not
+  // be the same vector as `rgba`.
   static void fitInside(const std::vector<unsigned char> &rgba, int width,
                         int height, int maxSide,
                         std::vector<unsigned char> &out, int &outWidth,
