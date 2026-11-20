@@ -2,7 +2,19 @@
 
 #include "../utils/logger.hpp"
 
+#include "../mcp/mcp-image.hpp"
+
+#include <map>
 #include <string>
+
+namespace {
+  // Every named target alive, by name. Targets are created and destroyed
+  // on the loop thread, like everything that owns GL names, so no lock.
+  std::map<std::string, OkRenderTarget *> &registry() {
+    static std::map<std::string, OkRenderTarget *> targets;
+    return targets;
+  }
+}  // namespace
 
 OkRenderTarget::OkRenderTarget() {
   framebuffer         = 0;
@@ -13,9 +25,11 @@ OkRenderTarget::OkRenderTarget() {
   valid               = false;
   previousFramebuffer = 0;
   previousViewport    = {0, 0, 0, 0};
+  name                = "";
 }
 
 OkRenderTarget::~OkRenderTarget() {
+  setName("");
   release();
 }
 
@@ -108,4 +122,57 @@ void OkRenderTarget::unbind() {
   glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previousFramebuffer));
   glViewport(previousViewport[0], previousViewport[1], previousViewport[2],
              previousViewport[3]);
+}
+
+bool OkRenderTarget::setName(const std::string &newName) {
+  std::map<std::string, OkRenderTarget *> &targets = registry();
+  if (!newName.empty()) {
+    std::map<std::string, OkRenderTarget *>::iterator taken =
+        targets.find(newName);
+    if (taken != targets.end() && taken->second != this) {
+      return false;
+    }
+  }
+  if (!name.empty()) {
+    targets.erase(name);
+  }
+  name = newName;
+  if (!name.empty()) {
+    targets[name] = this;
+  }
+  return true;
+}
+
+OkRenderTarget *OkRenderTarget::findByName(const std::string &wanted) {
+  std::map<std::string, OkRenderTarget *>          &targets = registry();
+  std::map<std::string, OkRenderTarget *>::iterator it = targets.find(wanted);
+  return it == targets.end() ? nullptr : it->second;
+}
+
+std::vector<std::string> OkRenderTarget::names() {
+  std::vector<std::string>                 out;
+  std::map<std::string, OkRenderTarget *> &targets = registry();
+  for (std::map<std::string, OkRenderTarget *>::iterator it = targets.begin();
+       it != targets.end(); ++it) {
+    out.push_back(it->first);
+  }
+  return out;
+}
+
+bool OkRenderTarget::readPixels(std::vector<unsigned char> &rgba) const {
+  if (!valid) {
+    return false;
+  }
+  GLint previous  = 0;
+  GLint alignment = 4;
+  glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous);
+  glGetIntegerv(GL_PACK_ALIGNMENT, &alignment);
+  glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+  rgba.resize(static_cast<size_t>(width) * height * 4);
+  glPixelStorei(GL_PACK_ALIGNMENT, 1);
+  glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+  glPixelStorei(GL_PACK_ALIGNMENT, alignment);
+  glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previous));
+  OkMcpImage::flipRows(rgba, width, height);
+  return true;
 }

@@ -4,6 +4,8 @@
 #include "../core/gl_config.hpp"
 
 #include <array>
+#include <string>
+#include <vector>
 
 /**
  * @file
@@ -57,6 +59,35 @@ public:
   /** @brief Put back the framebuffer and viewport `bind` found. */
   void unbind();
 
+  /**
+   * @brief A name an agent captures this target by (the view_target tool).
+   *
+   * False when another live target has it. An empty name unregisters.
+   * Targets are created, named and destroyed on the loop thread only; the
+   * registry has no lock.
+   */
+  bool               setName(const std::string &name);
+  const std::string &getName() const {
+    return name;
+  }
+
+  /**
+   * @brief The live target with this name, or nullptr.
+   *
+   * The pointer is valid only on the loop thread, and only until that
+   * target is destroyed.
+   */
+  static OkRenderTarget          *findByName(const std::string &name);
+  static std::vector<std::string> names();
+
+  /**
+   * @brief The colour as RGBA8, top row first.
+   *
+   * False when not valid. Restores the framebuffer that was bound and the
+   * pixel pack alignment.
+   */
+  bool readPixels(std::vector<unsigned char> &rgba) const;
+
   /** @brief The colour texture, for whoever wants to draw the result. */
   GLuint getTexture() const {
     return colorTexture;
@@ -80,6 +111,8 @@ private:
   int    width;
   int    height;
   bool   valid;
+
+  std::string name;
 
   // What was bound when this was bound, so it can be put back exactly.
   // Read from the driver rather than assumed to be the window: a target
