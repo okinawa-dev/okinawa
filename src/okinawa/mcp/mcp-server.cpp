@@ -27,10 +27,8 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 
-// stb_image_write provides the PNG encoder. The read side
-// (STB_IMAGE_IMPLEMENTATION) is defined elsewhere (item/texture.cpp); the
-// write side uses a different macro and header, so there is no conflict.
-#define STB_IMAGE_WRITE_IMPLEMENTATION
+// The PNG writer is defined once, in mcp-image.cpp.
+#include "mcp-image.hpp"
 #include <stb_image_write.h>
 
 #include <cctype>
