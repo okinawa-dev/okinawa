@@ -235,7 +235,12 @@ view: did not run: the loop did not start it in time (is the app rendering?), or
 
 (The first wording is the registry's, for tools that run on the loop;
 the second is the built-ins', which go to the loop on their own.) Retry
-it: it is safe, because the first one did nothing. A call that *did*
+it: it is safe, because the first one did nothing. A LOOP tool called
+while the app is shutting down is refused at once instead, and says so
+-- `project_info: the loop has stopped (the app is shutting down); it
+did not run` -- since a retry would only be refused again. A built-in
+called after its server stopped says `did not run: the MCP server has
+stopped`. A call that *did*
 start is always waited for to the end, however long that frame takes:
 a frame cannot be stopped halfway, which is why work longer than a
 frame belongs in a [job](#work-longer-than-a-frame).

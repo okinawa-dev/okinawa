@@ -388,6 +388,25 @@ TEST_CASE("A stopped loop refuses work from other threads at once",
   REQUIRE(runs == 0);
 }
 
+TEST_CASE("A LOOP tool dispatched to a stopped loop says it stopped",
+          "[mcp-loop]") {
+  OkMcp::clear();
+  OkMcp::resetLoop();
+  OkMcp::setLoopActive(true);
+  OkMcp::setLoopActive(false);
+  runs = 0;
+  REQUIRE(OkMcp::registerTool("tick", "Counts.", EMPTY, loopTool));
+  // Refused at once, not timed out: the answer must not send the agent
+  // looking for a loop that is merely slow.
+  std::string out = OkMcp::dispatch("tick", "{}");
+  OkMcp::resetLoop();
+  OkMcp::clear();
+  REQUIRE(out.find("\"isError\":true") != std::string::npos);
+  REQUIRE(out.find("tick: the loop has stopped") != std::string::npos);
+  REQUIRE(out.find("timed out") == std::string::npos);
+  REQUIRE(runs == 0);
+}
+
 TEST_CASE("A stopped loop still runs work asked for on the loop thread",
           "[mcp-loop]") {
   OkMcp::resetLoop();

@@ -1021,6 +1021,14 @@ std::string OkMcp::dispatch(const std::string &name,
     *result = runEntry(entry, *arguments);
   });
   if (!ran) {
+    // Two reasons, and an agent acts differently on each: a loop that has
+    // stopped refused the call at once (the app is shutting down; retrying
+    // is pointless), while one that is merely late may answer a retry.
+    if (loopMode() == LOOP_STOPPED) {
+      return errorJson(name + ": the loop has stopped (the app is shutting "
+                              "down); it did not run")
+          .dump();
+    }
     return errorJson(name + ": timed out before it started (is the app "
                             "rendering?); it did not run")
         .dump();
