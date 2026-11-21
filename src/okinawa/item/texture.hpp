@@ -25,13 +25,16 @@ private:
   int         channels;
 
 public:
-  // Constructor loads the texture from file
+  // Constructor loads the texture from file. Any PNG (grey, grey and
+  // alpha, RGB, RGBA) is read as RGBA, so getChannels() is 4.
   explicit OkTexture(const std::string &path);
 
   // Constructor for creating texture from raw data
   OkTexture(int width, int height, int channels);
 
-  // Constructor for creating and initializing texture from raw data
+  // Constructor for creating and initializing texture from raw data:
+  // tightly packed rows of 1 (grey), 2 (grey, alpha), 3 (RGB) or 4
+  // (RGBA) bytes a texel. Grey reads back grey, not red.
   OkTexture(const unsigned char *data, int width, int height, int channels);
 
   // Destructor handles cleanup
@@ -147,7 +150,7 @@ public:
   bool reload();
 
   // Replace the pixel data in place (same size and channel count the
-  // texture was created with). RGBA/RGB raw data, no mipmap rebuild.
+  // texture was created with), tightly packed. No mipmap rebuild.
   void updateRawData(const unsigned char *data, int newWidth,
                      int newHeight) const;
   bool isLoaded() const {
@@ -168,7 +171,10 @@ public:
     return path;
   }
 
-  // Create texture from raw data
+  // Create texture from raw data. `format` names the layout of `data`
+  // (GL_RED, GL_RG, GL_RGB or GL_RGBA, rows tightly packed); GL_RED and
+  // GL_RG are grey and grey-and-alpha, widened to RGBA unless
+  // `internalFormat` is itself one or two channels.
   bool createFromRawData(const unsigned char *data, int width, int height,
                          GLenum format, GLenum internalFormat = GL_RGBA);
 };

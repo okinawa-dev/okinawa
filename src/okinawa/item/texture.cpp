@@ -13,6 +13,76 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
 
+namespace {
+
+  // Every image file is read as four channels, whatever it holds: a grey
+  // or grey-and-alpha PNG comes out as the RGBA it looks like, and one
+  // upload path serves every file.
+  const int FILE_CHANNELS = 4;
+
+  /**
+   * @brief Upload pixels of one to four bytes a texel to the bound
+   *        texture's level 0, as what they mean.
+   *
+   * GL is told the layout the bytes are actually in. One and two
+   * channels are grey and grey-and-alpha: given to GL as they are they
+   * would read as red, so they are widened to RGBA here first. And the
+   * rows are read packed: GL's default assumes each starts on a four-byte
+   * word, which a row of three-byte texels does only when the width
+   * makes it so -- an odd-width RGB image came out sheared. The alignment
+   * is put back as found.
+   *
+   * @param replace        glTexSubImage2D into the existing level
+   *                       instead of a new one.
+   * @param internalFormat Kept for three and four channels; one and two
+   *                       keep it only when it is itself one or two
+   *                       channels wide, and are widened otherwise.
+   */
+  void uploadPixels(const unsigned char *data, int width, int height,
+                    int channels, bool replace, GLenum internalFormat) {
+    const std::array<GLenum, 4> layouts = {GL_RED, GL_RG, GL_RGB, GL_RGBA};
+    int                         c       = std::min(std::max(channels, 1), 4);
+    GLenum                      format  = layouts[static_cast<size_t>(c - 1)];
+    const unsigned char        *pixels  = data;
+    std::vector<unsigned char>  widened;
+    bool narrowInternal = internalFormat == GL_RED || internalFormat == GL_R8 ||
+                          internalFormat == GL_RG || internalFormat == GL_RG8;
+    if (c <= 2 && !narrowInternal) {
+      size_t texels = static_cast<size_t>(width) * static_cast<size_t>(height);
+      widened.resize(texels * 4);
+      for (size_t i = 0; i < texels; i++) {
+        unsigned char grey = data[i * static_cast<size_t>(c)];
+        widened[i * 4]     = grey;
+        widened[i * 4 + 1] = grey;
+        widened[i * 4 + 2] = grey;
+        widened[i * 4 + 3] =
+            c == 2 ? data[i * static_cast<size_t>(c) + 1] : 255;
+      }
+      pixels         = widened.data();
+      format         = GL_RGBA;
+      internalFormat = GL_RGBA;
+    }
+    GLint unpackWas = 4;
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &unpackWas);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    if (replace) {
+      glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, format,
+                      GL_UNSIGNED_BYTE, pixels);
+    } else {
+      glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(internalFormat), width,
+                   height, 0, format, GL_UNSIGNED_BYTE, pixels);
+    }
+    glPixelStorei(GL_UNPACK_ALIGNMENT, unpackWas);
+  }
+
+  // The internal format the old uploads used: RGBA for four channels,
+  // RGB for anything else (widened, one and two become RGBA anyway).
+  GLenum internalFor(int channels) {
+    return channels == 4 ? GL_RGBA : GL_RGB;
+  }
+
+}  // namespace
+
 /**
  * @brief Constructor for the OkTexture class.
  *        Loads the texture from the specified path.
@@ -31,7 +101,9 @@ OkTexture::OkTexture(const std::string &path) {
 
   // Load image data
   stbi_set_flip_vertically_on_load(true);
-  unsigned char *data = stbi_load(path.c_str(), &width, &height, &channels, 0);
+  int            fileChannels = 0;
+  unsigned char *data =
+      stbi_load(path.c_str(), &width, &height, &fileChannels, FILE_CHANNELS);
 
   if (!data) {
     OkLogger::error("Texture", "Failed to load texture: " + path + " (" +
@@ -51,9 +123,8 @@ OkTexture::OkTexture(const std::string &path) {
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
   // Load texture data
-  GLenum format = channels == 4 ? GL_RGBA : GL_RGB;
-  glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(format), width, height, 0,
-               format, GL_UNSIGNED_BYTE, data);
+  channels = FILE_CHANNELS;
+  uploadPixels(data, width, height, channels, false, GL_RGBA);
   glGenerateMipmap(GL_TEXTURE_2D);
 
   // Free image data
@@ -94,7 +165,7 @@ OkTexture::OkTexture(int width, int height, int channels) {
  * @param data Pointer to raw pixel data
  * @param width Width of the texture
  * @param height Height of the texture
- * @param channels Number of color channels (3 for RGB, 4 for RGBA)
+ * @param channels Bytes a texel: 1 grey, 2 grey+alpha, 3 RGB, 4 RGBA
  */
 OkTexture::OkTexture(const unsigned char *data, int width, int height,
                      int channels) {
@@ -118,9 +189,7 @@ OkTexture::OkTexture(const unsigned char *data, int width, int height,
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
   // Load the raw data
-  GLenum format = channels == 4 ? GL_RGBA : GL_RGB;
-  glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(format), width, height, 0,
-               format, GL_UNSIGNED_BYTE, data);
+  uploadPixels(data, width, height, channels, false, internalFor(channels));
   glGenerateMipmap(GL_TEXTURE_2D);
 
   loaded = true;
@@ -412,8 +481,8 @@ bool OkTexture::reload() {
   int newHeight   = 0;
   int newChannels = 0;
   stbi_set_flip_vertically_on_load(true);
-  unsigned char *data =
-      stbi_load(path.c_str(), &newWidth, &newHeight, &newChannels, 0);
+  unsigned char *data = stbi_load(path.c_str(), &newWidth, &newHeight,
+                                  &newChannels, FILE_CHANNELS);
   if (!data) {
     OkLogger::error("Texture", "Failed to reload texture: " + path + " (" +
                                    std::string(stbi_failure_reason()) + ")");
@@ -421,11 +490,9 @@ bool OkTexture::reload() {
   }
   width    = newWidth;
   height   = newHeight;
-  channels = newChannels;
+  channels = FILE_CHANNELS;
   glBindTexture(GL_TEXTURE_2D, id);
-  GLenum format = channels == 4 ? GL_RGBA : GL_RGB;
-  glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(format), width, height, 0,
-               format, GL_UNSIGNED_BYTE, data);
+  uploadPixels(data, width, height, channels, false, GL_RGBA);
   glGenerateMipmap(GL_TEXTURE_2D);
   glBindTexture(GL_TEXTURE_2D, 0);
   stbi_image_free(data);
@@ -444,10 +511,8 @@ void OkTexture::updateRawData(const unsigned char *data, int newWidth,
   if (!loaded || newWidth != width || newHeight != height) {
     return;
   }
-  GLenum format = (channels == 4) ? GL_RGBA : GL_RGB;
   glBindTexture(GL_TEXTURE_2D, id);
-  glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, width, height, format,
-                  GL_UNSIGNED_BYTE, data);
+  uploadPixels(data, width, height, channels, true, internalFor(channels));
   glBindTexture(GL_TEXTURE_2D, 0);
 }
 
@@ -480,17 +545,26 @@ bool OkTexture::createFromRawData(const unsigned char *data, int width,
     return false;
   }
 
-  this->width    = width;
-  this->height   = height;
-  this->channels = format == GL_RGBA ? 4 : 3;
+  this->width  = width;
+  this->height = height;
+  if (format == GL_RED) {
+    this->channels = 1;
+  } else if (format == GL_RG) {
+    this->channels = 2;
+  } else if (format == GL_RGB) {
+    this->channels = 3;
+  } else {
+    this->channels = 4;
+  }
 
-  if (!loaded) {
+  // The (width, height, channels) constructor has made a texture already
+  // without marking it loaded: reuse it rather than leak it.
+  if (id == 0) {
     glGenTextures(1, &id);
   }
 
   glBindTexture(GL_TEXTURE_2D, id);
-  glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(internalFormat), width,
-               height, 0, format, GL_UNSIGNED_BYTE, data);
+  uploadPixels(data, width, height, this->channels, false, internalFormat);
   glGenerateMipmap(GL_TEXTURE_2D);
   // New pixels, new ordinary mipmaps: whatever keepCutoutCoverage() did
   // was for the image that was here before.
