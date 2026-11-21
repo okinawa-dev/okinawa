@@ -230,6 +230,13 @@ public:
   // see? For combos, and for saying so when one does not fire.
   bool isPhysicalKeyDown(OkKey key) const;
 
+  // Is this key held by an injection (injectKey, the MCP `press_key`
+  // tools) right now, whatever the device and the gate say? The agent's
+  // keys alone: what an application forwarding injected keys to its own
+  // interface sends, so the person's keys do not arrive there twice.
+  // The pointer's buttons have the same question in injectedButton().
+  bool isKeyInjected(OkKey key) const;
+
   // THE PRESS HISTORY: the last keys that went down on the device, in
   // order, with the modifiers that were held and when.
   //

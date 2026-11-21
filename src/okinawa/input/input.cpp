@@ -110,6 +110,16 @@ bool OkInput::isPhysicalKeyDown(OkKey key) const {
 }
 
 /**
+ * @brief Is this key held by an injection right now?
+ */
+bool OkInput::isKeyInjected(OkKey key) const {
+  if (key == OK_KEY_UNKNOWN || key < 0 || key >= OK_KEY_COUNT) {
+    return false;
+  }
+  return glfwGetTime() < _injectedUntil[key];
+}
+
+/**
  * @brief Did this combo just happen on the physical keyboard?
  */
 bool OkInput::isComboJustPressed(int mods, OkKey key) const {

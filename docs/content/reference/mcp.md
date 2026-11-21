@@ -691,6 +691,15 @@ for each key it cares about, and the modifiers (`press_key`'s
 `ImGuiMod_Super`. An agent's keyboard shortcut for a panel works only
 once that is done.
 
+Forward **the agent's keys alone**: `OkInput::isKeyInjected(key)` is
+true while an injection holds the key, whatever the device does, so
+the person's own keys -- which the backend already sends -- do not
+arrive twice. (`isKeyHeldRaw` is the two together, `isPhysicalKeyDown`
+the device alone.) The pointer's buttons have the same question in
+`injectedButton(b)`. Send only changes, a key going down or up, and not
+the held state every frame: sent every frame, a key the agent holds
+would undo the person's own release of the same key.
+
 **A LOOP handler must not call ImGui.** Within a frame, `OkCore::loop`
 runs the overlay callback (where an application that draws with Dear
 ImGui renders its frame), then the queued LOOP tool calls, then swaps
