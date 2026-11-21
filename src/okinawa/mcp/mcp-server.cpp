@@ -31,6 +31,7 @@
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <climits>
 #include <cmath>
@@ -252,8 +253,11 @@ namespace {
    * the agent as an isError result.
    */
   json onLoop(const std::function<json()> &fn) {
-    std::shared_ptr<json> result(new json());
-    bool                  ran = OkMcp::runOnLoop([fn, result]() {
+    std::shared_ptr<json> result = std::make_shared<json>();
+    // The analyzer loses track of the copy of fn the closure owns inside
+    // libc++'s std::function and reports it as leaked; it is not.
+    // NOLINTNEXTLINE(clang-analyzer-cplusplus.NewDeleteLeaks)
+    bool ran = OkMcp::runOnLoop([fn, result] {
       try {
         *result = fn();
       } catch (const std::exception &e) {
@@ -321,10 +325,11 @@ namespace {
   bool capturePng(std::vector<unsigned char> &png, int &widthOut,
                   int &heightOut, const FrameRegion &region, int maxSide,
                   double maxPixels, std::string &why) {
-    std::shared_ptr<std::vector<unsigned char>> px(
-        new std::vector<unsigned char>());
-    std::shared_ptr<std::pair<int, int>> wh(new std::pair<int, int>(0, 0));
-    json                                 meta = onLoop([px, wh]() -> json {
+    std::shared_ptr<std::vector<unsigned char>> px =
+        std::make_shared<std::vector<unsigned char>>();
+    std::shared_ptr<std::pair<int, int>> wh =
+        std::make_shared<std::pair<int, int>>(0, 0);
+    json meta = onLoop([px, wh]() -> json {
       GLFWwindow *window = OkCore::getWindow();
       if (window == nullptr) {
         return json{{"ok", false}};
@@ -414,15 +419,23 @@ namespace {
     region.height = 0;
     if (region.has) {
       // The registry checks the region is an object, not what is in it.
-      const json &r         = args["region"];
-      const char *fields[4] = {"x", "y", "width", "height"};
-      int *slots[4] = {&region.x, &region.y, &region.width, &region.height};
+      const json                       &r      = args["region"];
+      const std::array<const char *, 4> fields = {"x", "y", "width", "height"};
+      const std::array<int *, 4>        slots  = {
+          &region.x,
+          &region.y,
+          &region.width,
+          &region.height,
+      };
       // A corner may sit on the edge; a side must be at least a pixel.
-      const int   least[4]  = {0, 0, 1, 1};
-      const char *wanted[4] = {"a non-negative integer",
-                               "a non-negative integer", "a positive integer",
-                               "a positive integer"};
-      for (int i = 0; i < 4; i++) {
+      const std::array<int, 4>          least  = {0, 0, 1, 1};
+      const std::array<const char *, 4> wanted = {
+          "a non-negative integer",
+          "a non-negative integer",
+          "a positive integer",
+          "a positive integer",
+      };
+      for (size_t i = 0; i < fields.size(); i++) {
         if (!r.contains(fields[i]) ||
             !readIntAtLeast(r[fields[i]], least[i], *slots[i])) {
           return errorResult(std::string("view_frame: region needs ") +
@@ -541,21 +554,23 @@ namespace {
     json   step;
     // Read here, on the request thread, and handed over as plain
     // values: what runs on the loop must not be holding a json.
-    std::string action  = args.value("action", std::string());
-    std::string button  = args.value("button", std::string("left"));
-    int         which   = button == "right" ? 1 : (button == "middle" ? 2 : 0);
-    bool        haveXY  = args.contains("x") && args.contains("y");
-    double      x       = args.value("x", 0.0) * toLogical;
-    double      y       = args.value("y", 0.0) * toLogical;
-    double      dx      = args.value("dx", 0.0) * toLogical;
-    double      dy      = args.value("dy", 0.0) * toLogical;
-    double      toX     = args.value("to_x", 0.0) * toLogical;
-    double      toY     = args.value("to_y", 0.0) * toLogical;
-    double      notches = args.value("notches", 0.0);
-    int         steps   = static_cast<int>(args.value("steps", 12.0));
-    if (steps < 1) {
-      steps = 1;
+    std::string action = args.value("action", std::string());
+    std::string button = args.value("button", std::string("left"));
+    int         which  = 0;
+    if (button == "right") {
+      which = 1;
+    } else if (button == "middle") {
+      which = 2;
     }
+    bool   haveXY  = args.contains("x") && args.contains("y");
+    double x       = args.value("x", 0.0) * toLogical;
+    double y       = args.value("y", 0.0) * toLogical;
+    double dx      = args.value("dx", 0.0) * toLogical;
+    double dy      = args.value("dy", 0.0) * toLogical;
+    double toX     = args.value("to_x", 0.0) * toLogical;
+    double toY     = args.value("to_y", 0.0) * toLogical;
+    double notches = args.value("notches", 0.0);
+    int    steps   = std::max(1, static_cast<int>(args.value("steps", 12.0)));
 
     if (action == "move") {
       step = onLoop([haveXY, x, y, dx, dy]() -> json {
@@ -746,7 +761,7 @@ namespace {
     return pressKeysBody("press_keys", names, args);
   }
 
-  json quitTool(const json &) {
+  json quitTool(const json & /*args*/) {
     // Asked for on the loop thread like everything else, so the flag
     // is set between frames rather than in the middle of one. The
     // result is returned first and written by the HTTP thread while
@@ -775,7 +790,8 @@ namespace {
     // because nlohmann's accessors throw on a mismatch and a throw here
     // would only come back as a bare exception message.
     static const std::array<const char *, 6> NUMBER_FIELDS = {
-        "x", "y", "z", "yaw_deg", "pitch_deg", "distance"};
+        "x", "y", "z", "yaw_deg", "pitch_deg", "distance",
+    };
     for (const char *const field : NUMBER_FIELDS) {
       if (args.contains(field) && !args[field].is_number()) {
         return errorResult(std::string("view: ") + field + " must be a number");
@@ -924,14 +940,22 @@ namespace {
         return r;
       }
       r["frame_ms"] = {
-          {"min", lo}, {"max", hi}, {"mean", mean}, {"median", median}};
-      r["fps"] = {
-          {"min", hi > 0.0f ? static_cast<float>(kMsPerSecond) / hi : 0.0f},
-          {"max", lo > 0.0f ? static_cast<float>(kMsPerSecond) / lo : 0.0f},
-          {"mean",
-           mean > 0.0f ? static_cast<float>(kMsPerSecond) / mean : 0.0f},
-          {"median",
-           median > 0.0f ? static_cast<float>(kMsPerSecond) / median : 0.0f}};
+          {"min", lo},
+          {"max", hi},
+          {"mean", mean},
+          {"median", median},
+      };
+      const float perSecond = static_cast<float>(kMsPerSecond);
+      const float fpsMin    = hi > 0.0f ? perSecond / hi : 0.0f;
+      const float fpsMax    = lo > 0.0f ? perSecond / lo : 0.0f;
+      const float fpsMean   = mean > 0.0f ? perSecond / mean : 0.0f;
+      const float fpsMedian = median > 0.0f ? perSecond / median : 0.0f;
+      r["fps"]              = {
+          {"min", fpsMin},
+          {"max", fpsMax},
+          {"mean", fpsMean},
+          {"median", fpsMedian},
+      };
       // The mean sits below the median when long frames are dragging
       // it down, which is what a hitch looks like in a summary.
       r["hitching"] = mean > median * kHitchRatio;
@@ -947,7 +971,11 @@ namespace {
       OkGuiStats::getDrawSummary(dc, dlo, dhi, dmean, dmedian);
       if (dc > 0) {
         r["draw_ms"] = {
-            {"min", dlo}, {"max", dhi}, {"mean", dmean}, {"median", dmedian}};
+            {"min", dlo},
+            {"max", dhi},
+            {"mean", dmean},
+            {"median", dmedian},
+        };
       }
       if (wantSamples) {
         const std::vector<float> &h   = OkGuiStats::getHistory();
@@ -1027,7 +1055,7 @@ namespace {
     return textResult(out.dump(2));
   }
 
-  json getStateTool(const json &) {
+  json getStateTool(const json & /*args*/) {
     json state      = onLoop([]() -> json {
       json s    = cameraPoseJson();
       s["view"] = viewJson();  // the six numbers to pass back to `view`
@@ -1050,8 +1078,10 @@ namespace {
 
       OkSceneHandler *handler = OkCore::getSceneHandler();
       OkScene        *scene   = handler ? handler->getCurrentScene() : nullptr;
-      s["scene"] = {{"object_count", scene ? scene->getObjectCount() : 0},
-                    {"frustum_culled", OkFrustum::getCulledCount()}};
+      s["scene"]              = {
+          {"object_count", scene ? scene->getObjectCount() : 0},
+          {"frustum_culled", OkFrustum::getCulledCount()},
+      };
       // Whether the person at the window can drive: an agent about to
       // say it has handed the app back can read it here first.
       s["input"] = inputStateJson();
@@ -1073,8 +1103,10 @@ namespace {
   json modifiersSchema() {
     json mod;
     mod["type"]  = "array";
-    mod["items"] = {{"type", "string"},
-                    {"enum", json::array({"ctrl", "shift", "alt", "super"})}};
+    mod["items"] = {
+        {"type", "string"},
+        {"enum", json::array({"ctrl", "shift", "alt", "super"})},
+    };
     mod["description"] = "Modifier keys held for the same time as the keys.";
     return mod;
   }
@@ -1091,6 +1123,10 @@ namespace {
         "the agent can visually inspect what is on screen. `region` crops it "
         "and `max_size` shrinks it (box filter); images above 16 Mpx are "
         "refused.";
+    // A JSON schema written as nested literals, like every schema in this
+    // list: trailing commas would make clang-format put each brace of it on
+    // a line of its own.
+    // NOLINTBEGIN(readability-trailing-comma)
     viewFrame["inputSchema"] = {
         {"type", "object"},
         {"properties",
@@ -1110,6 +1146,7 @@ namespace {
                             "capture is shrunk to fit. 0 or omitted keeps "
                             "it as it is."}}}}},
         {"additionalProperties", false}};
+    // NOLINTEND(readability-trailing-comma)
     tools.push_back(viewFrame);
 
     json screenshot;
@@ -1135,6 +1172,8 @@ namespace {
         "Every key name OkKeys knows is accepted, in any case (\"Left "
         "Shift\", \"f5\", \"esc\"). `modifiers` are held with the key for "
         "the same time. Returns the resulting camera pose.";
+    // Nested schema literals, as above.
+    // NOLINTBEGIN(readability-trailing-comma)
     pressKey["inputSchema"] = {
         {"type", "object"},
         {"properties",
@@ -1147,6 +1186,7 @@ namespace {
           {"modifiers", modifiersSchema()}}},
         {"required", json::array({"key"})},
         {"additionalProperties", false}};
+    // NOLINTEND(readability-trailing-comma)
     tools.push_back(pressKey);
 
     json mouse;
@@ -1206,6 +1246,8 @@ namespace {
         "Hold several keys at once for a duration (e.g. W and D for diagonal "
         "movement). Takes every key name press_key does, and the same "
         "`modifiers`. Returns the resulting camera pose.";
+    // Nested schema literals, as above.
+    // NOLINTBEGIN(readability-trailing-comma)
     pressKeys["inputSchema"] = {
         {"type", "object"},
         {"properties",
@@ -1214,6 +1256,7 @@ namespace {
           {"modifiers", modifiersSchema()}}},
         {"required", json::array({"keys"})},
         {"additionalProperties", false}};
+    // NOLINTEND(readability-trailing-comma)
     tools.push_back(pressKeys);
 
     json view;
@@ -1476,10 +1519,12 @@ namespace {
         OkLogger::error("MCP", "The registry refused the built-in tool " +
                                    name + " (its schema or handler)");
       } else if (!registeredAs(name, description)) {
-        OkLogger::warning("MCP", "The application already registered a tool "
-                                 "named " +
-                                     name + "; the built-in " + name +
-                                     " is not available");
+        std::string why = "The application already registered a tool named ";
+        why += name;
+        why += "; the built-in ";
+        why += name;
+        why += " is not available";
+        OkLogger::warning("MCP", why);
       }
     }
     OkMcp::registerEngineTools();
@@ -1637,7 +1682,7 @@ bool OkMcpServer::start() {
   registerBuiltins();
   OkMcp::setLoopActive(true);
   _impl->started = true;
-  _impl->thread  = std::thread([this]() { _impl->server.listen_after_bind(); });
+  _impl->thread  = std::thread([this] { _impl->server.listen_after_bind(); });
   // Returns once the server thread accepts, or has given up. Older
   // httplib releases ignore a stop() that comes before the accept loop
   // starts, and the join in stop() would then wait for ever; this one

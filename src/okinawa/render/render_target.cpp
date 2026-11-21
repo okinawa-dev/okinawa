@@ -29,7 +29,11 @@ OkRenderTarget::OkRenderTarget() {
 }
 
 OkRenderTarget::~OkRenderTarget() {
-  setName("");
+  // What setName("") does, without building a string: nothing that can
+  // throw belongs in a destructor.
+  if (!name.empty()) {
+    registry().erase(name);
+  }
   release();
 }
 

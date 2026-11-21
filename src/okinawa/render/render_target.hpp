@@ -77,7 +77,7 @@ public:
    * The pointer is valid only on the loop thread, and only until that
    * target is destroyed.
    */
-  static OkRenderTarget          *findByName(const std::string &name);
+  static OkRenderTarget          *findByName(const std::string &wanted);
   static std::vector<std::string> names();
 
   /**

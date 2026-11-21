@@ -5,11 +5,13 @@
 #include "mcp-internal.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <climits>
 #include <cmath>
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <exception>
 #include <map>
@@ -251,12 +253,13 @@ namespace {
 
   // get_state's own keys: a section may not replace them. Keep in sync
   // with get_state in mcp-server.cpp.
-  const char *const RESERVED_STATE[] = {
+  const std::array<const char *, 11> RESERVED_STATE = {
       "camera_index", "position",     "rotation_deg", "view",
       "window",       "camera_count", "cameras",      "fps",
-      "scene",        "input",        "memory"};
+      "scene",        "input",        "memory",
+  };
 
-  typedef std::vector<std::pair<std::string, OkMcpStateProvider>> SectionList;
+  using SectionList = std::vector<std::pair<std::string, OkMcpStateProvider>>;
 
   // Function-local statics: safe if a registration runs during static
   // initialisation of another translation unit.
@@ -471,7 +474,7 @@ namespace {
 
   // "" and "null" mean no arguments. Otherwise the text must be a JSON
   // object. Returns "" and fills args, or the reason.
-  std::string parseArguments(const std::string &text, json &args) {
+  const char *parseArguments(const std::string &text, json &args) {
     if (text.empty()) {
       args = json::object();
       return "";
@@ -584,6 +587,7 @@ bool OkMcp::hasTool(const std::string &name) {
 std::vector<std::string> OkMcp::toolNames() {
   std::scoped_lock         lock(registryMutex());
   std::vector<std::string> names;
+  names.reserve(registeredTools().size());
   for (size_t i = 0; i < registeredTools().size(); i++) {
     names.push_back(registeredTools()[i].name);
   }
@@ -608,8 +612,7 @@ bool OkMcp::registerState(const std::string        &name,
   if (name.empty() || !provider) {
     return false;
   }
-  size_t reserved = sizeof(RESERVED_STATE) / sizeof(RESERVED_STATE[0]);
-  for (size_t i = 0; i < reserved; i++) {
+  for (size_t i = 0; i < RESERVED_STATE.size(); i++) {
     if (name == RESERVED_STATE[i]) {
       return false;
     }
@@ -620,7 +623,8 @@ bool OkMcp::registerState(const std::string        &name,
       return false;
     }
   }
-  sectionList().push_back(std::make_pair(name, provider));
+  std::pair<std::string, OkMcpStateProvider> section(name, provider);
+  sectionList().push_back(section);
   return true;
 }
 
@@ -629,7 +633,7 @@ bool OkMcp::unregisterState(const std::string &name) {
   SectionList     &list = sectionList();
   for (size_t i = 0; i < list.size(); i++) {
     if (list[i].first == name) {
-      list.erase(list.begin() + i);
+      list.erase(list.begin() + static_cast<SectionList::difference_type>(i));
       return true;
     }
   }
@@ -707,11 +711,11 @@ namespace {
   // call is either cancelled before it starts or run to the end -- never
   // answered as a timeout and then run anyway, which is what the old queue
   // did.
-  enum LoopState {
+  enum LoopState : std::uint8_t {
     LOOP_QUEUED,
     LOOP_RUNNING,
     LOOP_DONE,
-    LOOP_CANCELLED
+    LOOP_CANCELLED,
   };
 
   struct LoopItem {
@@ -722,17 +726,17 @@ namespace {
     std::exception_ptr      failure;  // what the work threw, if anything
   };
 
-  typedef std::deque<std::shared_ptr<LoopItem>> LoopQueue;
+  using LoopQueue = std::deque<std::shared_ptr<LoopItem>>;
 
   // NEVER: no loop was ever turned on, so work runs inline wherever it is
   // asked for. ACTIVE: work from other threads is queued for the loop.
   // STOPPED: the loop was on and is not any more; only its own thread may
   // still run work. Zero is NEVER, so a zero-initialised LoopShared starts
   // there.
-  enum LoopMode {
+  enum LoopMode : std::uint8_t {
     LOOP_NEVER = 0,
     LOOP_ACTIVE,
-    LOOP_STOPPED
+    LOOP_STOPPED,
   };
 
   // The queue and who drains it. Lock order: mutex, then an item's mutex.
@@ -768,9 +772,7 @@ namespace {
     if (!(seconds > 0.0)) {
       return std::chrono::milliseconds(0);
     }
-    if (seconds > MAX_WAIT_SECONDS) {
-      seconds = MAX_WAIT_SECONDS;
-    }
+    seconds = std::min(seconds, MAX_WAIT_SECONDS);
     return std::chrono::milliseconds(static_cast<long>(seconds * 1000.0));
   }
 
@@ -788,7 +790,7 @@ namespace {
   // every wait for frames so it sees the loop's new state.
   void releaseWaiters(LoopQueue &dropped) {
     for (size_t i = 0; i < dropped.size(); i++) {
-      std::shared_ptr<LoopItem> item = dropped[i];
+      const std::shared_ptr<LoopItem> &item = dropped[i];
       {
         std::scoped_lock lock(item->mutex);
         if (item->state != LOOP_QUEUED) {
@@ -876,9 +878,9 @@ void OkMcp::setLoopThread() {
 
 bool OkMcp::runOnLoop(const std::function<void()> &work,
                       double                       timeoutSeconds) {
-  std::shared_ptr<LoopItem> item(new LoopItem());
-  item->work  = work;
-  item->state = LOOP_QUEUED;
+  std::shared_ptr<LoopItem> item = std::make_shared<LoopItem>();
+  item->work                     = work;
+  item->state                    = LOOP_QUEUED;
   bool inlineRun;
   {
     // Decided and queued under one lock, so setLoopActive(false) cannot
@@ -899,7 +901,7 @@ bool OkMcp::runOnLoop(const std::function<void()> &work,
     return true;
   }
   std::unique_lock<std::mutex> lock(item->mutex);
-  item->changed.wait_for(lock, toMs(timeoutSeconds), [item]() {
+  item->changed.wait_for(lock, toMs(timeoutSeconds), [item] {
     return item->state == LOOP_DONE || item->state == LOOP_CANCELLED;
   });
   if (item->state == LOOP_QUEUED) {
@@ -909,7 +911,7 @@ bool OkMcp::runOnLoop(const std::function<void()> &work,
     return false;
   }
   // Started: a frame cannot be stopped halfway, so wait for its end.
-  item->changed.wait(lock, [item]() { return item->state == LOOP_DONE; });
+  item->changed.wait(lock, [item] { return item->state == LOOP_DONE; });
   if (item->failure) {
     std::rethrow_exception(item->failure);
   }
@@ -927,7 +929,7 @@ void OkMcp::drainLoop() {
     local.swap(shared.queue);
   }
   for (size_t i = 0; i < local.size(); i++) {
-    std::shared_ptr<LoopItem> item = local[i];
+    const std::shared_ptr<LoopItem> &item = local[i];
     {
       std::scoped_lock lock(item->mutex);
       if (item->state != LOOP_QUEUED) {
@@ -963,8 +965,8 @@ unsigned long OkMcp::frameCount() {
   return clock.count;
 }
 
-bool OkMcp::waitFrames(int count, double timeoutSeconds) {
-  if (count <= 0) {
+bool OkMcp::waitFrames(int frames, double timeoutSeconds) {
+  if (frames <= 0) {
     return true;
   }
   LoopMode mode = loopMode();
@@ -978,11 +980,11 @@ bool OkMcp::waitFrames(int count, double timeoutSeconds) {
   }
   FrameClock                  &clock = frameClock();
   std::unique_lock<std::mutex> lock(clock.mutex);
-  unsigned long target = clock.count + static_cast<unsigned long>(count);
+  unsigned long target = clock.count + static_cast<unsigned long>(frames);
   clock.waiters++;
   // Lock order here: the clock's mutex, then the loop's (loopIsActive).
   // Nothing takes them the other way round.
-  clock.drawn.wait_for(lock, toMs(timeoutSeconds), [&clock, target]() {
+  clock.drawn.wait_for(lock, toMs(timeoutSeconds), [&clock, target] {
     return clock.count >= target || !loopIsActive();
   });
   clock.waiters--;
@@ -1004,15 +1006,19 @@ std::string OkMcp::dispatch(const std::string &name,
   if (entry.thread == OkMcpThread::REQUEST) {
     return runEntry(entry, argumentsJson).dump();
   }
-  std::shared_ptr<json> result(new json());
-  bool                  ran = runOnLoop([entry, argumentsJson, result]() {
+  // Shared rather than captured from the reference: that would make the
+  // closure hold a const string, copied (and able to throw) on every move.
+  std::shared_ptr<std::string> arguments =
+      std::make_shared<std::string>(argumentsJson);
+  std::shared_ptr<json> result = std::make_shared<json>();
+  bool                  ran    = runOnLoop([entry, arguments, result] {
     // The tool may have gone, or been replaced, while the call waited.
     if (!stillRegistered(entry.name, entry.generation)) {
       *result =
           errorJson(entry.name + ": the tool was unregistered before it ran");
       return;
     }
-    *result = runEntry(entry, argumentsJson);
+    *result = runEntry(entry, *arguments);
   });
   if (!ran) {
     return errorJson(name + ": timed out before it started (is the app "

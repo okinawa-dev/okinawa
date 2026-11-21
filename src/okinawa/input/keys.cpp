@@ -340,19 +340,20 @@ OkKey OkKeys::fromName(const std::string &name) {
   if (s.empty()) {
     return OK_KEY_UNKNOWN;
   }
-  static const char *const ALIAS_NAMES[] = {
+  static const std::array<const char *, 18> ALIAS_NAMES = {
       "esc",   "return", "grave",  "backtick", "left", "right",
       "up",    "down",   ".",      "-",        "ctrl", "control",
-      "shift", "alt",    "option", "super",    "cmd",  "command"};
-  static const OkKey ALIAS_KEYS[] = {
+      "shift", "alt",    "option", "super",    "cmd",  "command",
+  };
+  static const std::array<OkKey, 18> ALIAS_KEYS = {
       OK_KEY_ESCAPE,       OK_KEY_ENTER,        OK_KEY_GRAVE_ACCENT,
       OK_KEY_GRAVE_ACCENT, OK_KEY_LEFT,         OK_KEY_RIGHT,
       OK_KEY_UP,           OK_KEY_DOWN,         OK_KEY_PERIOD,
       OK_KEY_MINUS,        OK_KEY_LEFT_CONTROL, OK_KEY_LEFT_CONTROL,
       OK_KEY_LEFT_SHIFT,   OK_KEY_LEFT_ALT,     OK_KEY_LEFT_ALT,
-      OK_KEY_LEFT_SUPER,   OK_KEY_LEFT_SUPER,   OK_KEY_LEFT_SUPER};
-  size_t aliases = sizeof(ALIAS_NAMES) / sizeof(ALIAS_NAMES[0]);
-  for (size_t i = 0; i < aliases; i++) {
+      OK_KEY_LEFT_SUPER,   OK_KEY_LEFT_SUPER,   OK_KEY_LEFT_SUPER,
+  };
+  for (size_t i = 0; i < ALIAS_NAMES.size(); i++) {
     if (s == ALIAS_NAMES[i]) {
       return ALIAS_KEYS[i];
     }

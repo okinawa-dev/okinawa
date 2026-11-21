@@ -89,8 +89,8 @@ namespace {
     s.ended.notify_all();
   }
 
-  void runJob(std::shared_ptr<OkJobState>   state,
-              std::shared_ptr<OkJobs::Work> work) {
+  void runJob(const std::shared_ptr<OkJobState> &state,
+              std::shared_ptr<OkJobs::Work>      work) {
     OkJob       job(state);
     bool        threw = false;
     std::string failure;
@@ -289,15 +289,15 @@ void OkJob::fail(const std::string &message) {
 }
 
 int OkJobs::start(const std::string &name, const Work &work) {
-  std::shared_ptr<OkJobState> state(new OkJobState());
-  state->name      = name;
-  state->cancel    = false;
-  state->finished  = false;
-  state->returned  = false;
-  state->status    = "running";
-  state->progress  = 0.0f;
-  state->startedAt = std::chrono::steady_clock::now();
-  std::shared_ptr<Work> shared(new Work(work));
+  std::shared_ptr<OkJobState> state = std::make_shared<OkJobState>();
+  state->name                       = name;
+  state->cancel                     = false;
+  state->finished                   = false;
+  state->returned                   = false;
+  state->status                     = "running";
+  state->progress                   = 0.0f;
+  state->startedAt                  = std::chrono::steady_clock::now();
+  std::shared_ptr<Work> shared      = std::make_shared<Work>(work);
   std::vector<JobEntry> stale;
   int                   id = 0;
   {
@@ -321,8 +321,8 @@ int OkJobs::start(const std::string &name, const Work &work) {
     try {
       // runJob never takes the registry lock, so starting it under that
       // lock is safe. The work is moved in: the thread is its only owner.
-      entry.thread = std::shared_ptr<std::thread>(
-          new std::thread(runJob, state, std::move(shared)));
+      entry.thread =
+          std::make_shared<std::thread>(runJob, state, std::move(shared));
     } catch (...) {
       r.jobs.erase(id);
       throw;
@@ -356,6 +356,7 @@ std::vector<OkJobInfo> OkJobs::list() {
   }
   joinAll(stale);
   std::vector<OkJobInfo> out;
+  out.reserve(states.size());
   for (size_t i = 0; i < states.size(); i++) {
     out.push_back(infoOf(*states[i]));
   }

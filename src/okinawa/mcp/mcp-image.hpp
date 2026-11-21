@@ -18,12 +18,10 @@ public:
   OkMcpImage() = delete;
 
   static std::string base64(const std::vector<unsigned char> &bytes);
-  static bool        encodePng(const std::vector<unsigned char> &rgba,
-                               int width, int height,
-                               std::vector<unsigned char> &png);
+  static bool encodePng(const std::vector<unsigned char> &rgba, int width,
+                        int height, std::vector<unsigned char> &png);
   // OpenGL reads rows from the bottom; this turns them round in place.
-  static void flipRows(std::vector<unsigned char> &rgba, int width,
-                       int height);
+  static void flipRows(std::vector<unsigned char> &rgba, int width, int height);
   // False when the rectangle is empty or reaches outside the image.
   static bool crop(const std::vector<unsigned char> &rgba, int width,
                    int height, int x, int y, int cropWidth, int cropHeight,
@@ -38,8 +36,7 @@ public:
                         int &outHeight);
   // Repeats every pixel factor x factor times (nearest), for pixel art.
   static void enlarge(const std::vector<unsigned char> &rgba, int width,
-                      int height, int factor,
-                      std::vector<unsigned char> &out);
+                      int height, int factor, std::vector<unsigned char> &out);
 };
 
 #endif  // OK_MCP_IMAGE_HPP

@@ -10,6 +10,8 @@
 #include "mcp-internal.hpp"
 #include "mcp-tools.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -26,7 +28,7 @@ namespace {
   const int    MAX_WAIT_FRAMES          = 600;
   const double MIN_FRAME_WAIT_SECONDS   = 10.0;
   const double FRAMES_PER_SECOND_BUDGET = 10.0;
-  const size_t MAX_OUTPUT_PIXELS        = 16 * 1024 * 1024;
+  const size_t MAX_OUTPUT_PIXELS        = static_cast<size_t>(16) * 1024 * 1024;
 
   const char *const VIEW_TARGET_SCHEMA = R"({
     "type": "object",
@@ -100,9 +102,9 @@ namespace {
     int width  = target->getWidth();
     int height = target->getHeight();
     if (args.has("region")) {
-      OkMcpArgs   region(args.getJson("region"));
-      const char *fields[4] = {"x", "y", "width", "height"};
-      for (int i = 0; i < 4; i++) {
+      OkMcpArgs                         region(args.getJson("region"));
+      const std::array<const char *, 4> fields = {"x", "y", "width", "height"};
+      for (size_t i = 0; i < fields.size(); i++) {
         if (!region.has(fields[i]) || region.getInt(fields[i], -1) < 0) {
           r.setError(std::string("view_target: region needs a non-negative ") +
                      fields[i]);
@@ -183,16 +185,17 @@ namespace {
 
   OkMcpResult getLog(const OkMcpArgs &args) {
     std::string wanted = args.getString("min_level", "info");
-    LogLevel    min    = wanted == "error"     ? LogLevel::Error
-                         : wanted == "warning" ? LogLevel::Warning
-                                               : LogLevel::Info;
-    int         count  = args.getInt("count", DEFAULT_LOG_LINES);
-    if (count < 1) {
-      count = 1;
+    LogLevel    min    = LogLevel::Info;
+    if (wanted == "error") {
+      min = LogLevel::Error;
+    } else if (wanted == "warning") {
+      min = LogLevel::Warning;
     }
-    if (count > OkLogger::RECENT_LINES) {
-      count = OkLogger::RECENT_LINES;
-    }
+    // A copy, so std::min does not take the address of a constant that
+    // has no definition outside its class.
+    const int most  = OkLogger::RECENT_LINES;
+    int       count = args.getInt("count", DEFAULT_LOG_LINES);
+    count           = std::min(std::max(count, 1), most);
     std::vector<OkLogEntry> lines =
         OkLogger::recent(count, min, args.getString("type", ""));
     json out = json::array();
@@ -254,9 +257,7 @@ namespace {
       if (std::isnan(timeout) || timeout < 0.0) {
         timeout = 0.0;
       }
-      if (timeout > MAX_WAIT_SECONDS) {
-        timeout = MAX_WAIT_SECONDS;
-      }
+      timeout = std::min(timeout, MAX_WAIT_SECONDS);
       OkJobs::wait(id, timeout);
     }
     OkJobInfo info;
@@ -269,13 +270,8 @@ namespace {
   }
 
   OkMcpResult waitFramesTool(const OkMcpArgs &args) {
-    int frames = args.getInt("frames", 1);
-    if (frames < 1) {
-      frames = 1;
-    }
-    if (frames > MAX_WAIT_FRAMES) {
-      frames = MAX_WAIT_FRAMES;
-    }
+    int frames =
+        std::min(std::max(args.getInt("frames", 1), 1), MAX_WAIT_FRAMES);
     OkMcpResult r;
     double      budget = frames / FRAMES_PER_SECOND_BUDGET;
     double      timeout =
