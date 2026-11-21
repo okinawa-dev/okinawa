@@ -118,6 +118,9 @@ bool OkCore::initialize() {
   // engine that exited) forgets its thread.
   OkMcp::setLoopActive(true);
   OkMcp::setLoopThread();
+  // An engine that exited shut the jobs down and refuses new ones until
+  // reopened: one initialised again starts them as a fresh one would.
+  OkJobs::reopen();
 
   // Initialize asset management system first
   if (!OkAssets::initialize()) {
