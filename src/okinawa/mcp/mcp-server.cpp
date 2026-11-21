@@ -311,20 +311,6 @@ namespace {
     int  height;
   };
 
-  // A whole number of `least` or more, read without overflow: larger than
-  // an int is clamped, which no frame is big enough to hold anyway.
-  bool readIntAtLeast(const json &value, int least, int &out) {
-    if (!value.is_number()) {
-      return false;
-    }
-    double d = value.get<double>();
-    if (!std::isfinite(d) || d < least || std::floor(d) != d) {
-      return false;
-    }
-    out = d > static_cast<double>(INT_MAX) ? INT_MAX : static_cast<int>(d);
-    return true;
-  }
-
   /**
    * @brief Capture the back buffer as a PNG, optionally cropped and shrunk.
    *
@@ -432,33 +418,15 @@ namespace {
     region.height = 0;
     if (region.has) {
       // The registry checks the region is an object, not what is in it.
-      const json                       &r      = args["region"];
-      const std::array<const char *, 4> fields = {"x", "y", "width", "height"};
-      const std::array<int *, 4>        slots  = {
-          &region.x,
-          &region.y,
-          &region.width,
-          &region.height,
-      };
-      // A corner may sit on the edge; a side must be at least a pixel.
-      const std::array<int, 4>          least  = {0, 0, 1, 1};
-      const std::array<const char *, 4> wanted = {
-          "a non-negative integer",
-          "a non-negative integer",
-          "a positive integer",
-          "a positive integer",
-      };
-      for (size_t i = 0; i < fields.size(); i++) {
-        if (!r.contains(fields[i]) ||
-            !readIntAtLeast(r[fields[i]], least[i], *slots[i])) {
-          return errorResult(std::string("view_frame: region needs ") +
-                             wanted[i] + " " + fields[i]);
-        }
+      std::string why = okMcpReadRegion("view_frame", args["region"], region.x,
+                                        region.y, region.width, region.height);
+      if (!why.empty()) {
+        return errorResult(why);
       }
     }
     int maxSize = 0;
     if (args.contains("max_size") &&
-        !readIntAtLeast(args["max_size"], 0, maxSize)) {
+        !okMcpReadIntAtLeast(args["max_size"], 0, maxSize)) {
       return errorResult("view_frame: max_size must be 0 or more");
     }
     std::vector<unsigned char> png;

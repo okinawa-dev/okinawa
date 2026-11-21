@@ -15,7 +15,7 @@ The server exposes these tools to a connected agent, followed by any the applica
 | Tool | What it does |
 | --- | --- |
 | `view_frame` | Returns the current rendered frame as a PNG image, so the agent can see what is on screen. Optional `region` (`x`, `y`, `width`, `height`, all integers, in framebuffer pixels -- the size `get_state` reports under `window` -- origin at the top left) crops it first; a corner may sit on the edge, a side must be at least one pixel, and a region that does not fit inside the frame is refused. Optional `max_size` shrinks the result (box filter) until its longest side fits; 0 or omitted keeps it as it is. On a screen with more pixels than points the frame is twice the window's size in points, so `max_size` is the cheap way to get a smaller picture. An image above 16 Mpx is refused. |
-| `view_target` | Returns an offscreen render target the application has named (see [`OkRenderTarget::setName`](#capturing-what-the-application-draws-offscreen)) as a PNG image. Args: `name`; with no `name` it lists the named targets with their `width` and `height` instead. `region` crops (`x`, `y`, `width`, `height` in the target's pixels, origin top left), `scale` enlarges every pixel that many times with nearest filtering (1 to 16, default 1: pixel art read pixel by pixel), `max_size` shrinks the result until its longest side fits. They apply in that order; when `max_size` would undo most of a `scale`, the enlargement stops as soon as it can still shrink to that size. A result above 16 Mpx is refused, as is a name nobody has, and a target that has no pixels yet. The text part says the target's own size and the size it is shown at. |
+| `view_target` | Returns an offscreen render target the application has named (see [`OkRenderTarget::setName`](#capturing-what-the-application-draws-offscreen)) as a PNG image. Args: `name`; with no `name` it lists the named targets with their `width` and `height` instead. `region` crops (`x`, `y`, `width`, `height`, all integers, in the target's pixels, origin top left; as in `view_frame`, a corner may sit on the edge and a side must be at least one pixel), `scale` enlarges every pixel that many times with nearest filtering (1 to 16, default 1: pixel art read pixel by pixel), `max_size` shrinks the result until its longest side fits. They apply in that order; when `max_size` would undo most of a `scale`, the enlargement stops as soon as it can still shrink to that size. A result above 16 Mpx is refused, as is a name nobody has, and a target that has no pixels yet. The text part says the target's own size and the size it is shown at. |
 | `screenshot` | Writes the current frame to a PNG file on disk (for a human) and returns the path. Optional `path` (default `okinawa-screenshot.png`). |
 | `press_key` | Holds a key for a duration to drive the app for gameplay: W/A/S/D move, SPACE/T/R/F are actions, 1-9 switch camera, arrows turn. Args: `key`, `duration_ms` (default 120), and `modifiers`, an array of `ctrl`, `shift`, `alt` and `super`, held for the same time as the key (they go down first, so they are already held when the key arrives). `key` is any name `OkKeys` knows -- see the key names below. Returns the resulting camera pose; an application with no camera gets a pose that says so, and the keys were still held. (For positioning the view, use `view` instead.) |
 | `press_keys` | Holds several keys at once (e.g. W and D for diagonal movement). Args: `keys` (an array of key names, the same ones `press_key` takes), `duration_ms`, `modifiers`. A name that is not a key is refused before anything is pressed. |
@@ -423,8 +423,8 @@ Each tool says where its handler runs, with the last argument of
   for a job, for frames, for a file -- because waiting on the loop
   thread would stop the very frames it is waiting for. Such a handler
   must not touch OpenGL or engine state directly; it reaches them
-  through `OkMcp::runOnLoop`. `jobs`, `wait_frames` and `get_log` are
-  REQUEST tools.
+  through `OkMcp::runOnLoop`. `jobs`, `wait_frames`, `get_log` and
+  `view_target` are REQUEST tools.
 
 ```cpp
 static bool OkMcp::runOnLoop(const std::function<void()> &work,
@@ -511,7 +511,9 @@ created, named and destroyed on the loop thread only.
 
 `view_target` reads the target back with `readPixels(rgba)` (RGBA8, top
 row first, `false` when the target is not valid), which can also be
-called directly. Give names a prefix per tool or panel
+called directly. Only the lookup and that read run on the loop thread;
+the crop, the scaling and the PNG encoding run on the request thread,
+so a capture costs the frame no more than the copy. Give names a prefix per tool or panel
 (`animator.front`, `animator.side`): the agent sees the list, and a
 name that says where the view lives is one it does not have to guess.
 

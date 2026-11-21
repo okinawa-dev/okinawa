@@ -12,7 +12,9 @@
 
 #include <algorithm>
 #include <array>
+#include <climits>
 #include <cmath>
+#include <memory>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <vector>
@@ -72,58 +74,71 @@ namespace {
     "additionalProperties": false
   })";
 
-  OkMcpResult viewTarget(const OkMcpArgs &args) {
-    OkMcpResult r;
-    if (!args.has("name")) {
-      json                     list  = json::array();
+  // What view_target reads on the loop thread: the list of targets, or
+  // one target's pixels. Everything else happens on the request thread.
+  struct TargetRead {
+    json                       list;  // the listing, when no name was given
+    bool                       found;
+    bool                       hasPixels;
+    std::vector<unsigned char> px;
+    int                        width;
+    int                        height;
+  };
+
+  // Lists the targets, or reads one: the only part of view_target that
+  // touches the targets and OpenGL. Runs on the loop thread.
+  void readTarget(bool listing, const std::string &name, TargetRead &out) {
+    if (listing) {
+      out.list                       = json::array();
       std::vector<std::string> names = OkRenderTarget::names();
       for (size_t i = 0; i < names.size(); i++) {
         OkRenderTarget *t = OkRenderTarget::findByName(names[i]);
-        json            one;
+        if (t == nullptr) {
+          continue;
+        }
+        json one;
         one["name"]   = names[i];
         one["width"]  = t->getWidth();
         one["height"] = t->getHeight();
-        list.push_back(one);
+        out.list.push_back(one);
       }
-      r.addJson(list.dump());
-      return r;
+      return;
     }
-    std::string     name   = args.getString("name", "");
     OkRenderTarget *target = OkRenderTarget::findByName(name);
     if (target == nullptr) {
-      r.setError("view_target: no render target named " + name);
-      return r;
+      return;
     }
-    std::vector<unsigned char> px;
-    if (!target->readPixels(px)) {
-      r.setError("view_target: " + name + " has no pixels yet");
-      return r;
-    }
-    int width  = target->getWidth();
-    int height = target->getHeight();
-    if (args.has("region")) {
-      OkMcpArgs                         region(args.getJson("region"));
-      const std::array<const char *, 4> fields = {"x", "y", "width", "height"};
-      for (size_t i = 0; i < fields.size(); i++) {
-        if (!region.has(fields[i]) || region.getInt(fields[i], -1) < 0) {
-          r.setError(std::string("view_target: region needs a non-negative ") +
-                     fields[i]);
-          return r;
-        }
-      }
-      int                        cw = region.getInt("width", 0);
-      int                        ch = region.getInt("height", 0);
-      std::vector<unsigned char> cut;
-      if (!OkMcpImage::crop(px, width, height, region.getInt("x", 0),
-                            region.getInt("y", 0), cw, ch, cut)) {
-        r.setError("view_target: region is outside the " +
-                   std::to_string(width) + "x" + std::to_string(height) +
-                   " target");
+    out.found     = true;
+    out.width     = target->getWidth();
+    out.height    = target->getHeight();
+    out.hasPixels = target->readPixels(out.px);
+  }
+
+  /**
+   * @brief Captures a named render target, or lists them.
+   *
+   * A REQUEST tool: only the lookup and the read-back run on the loop
+   * thread, through OkMcp::runOnLoop; the crop, the enlarge, the shrink and
+   * the PNG encoding run here, on the request thread, so a capture costs
+   * the frame no more than the copy (as view_frame's does). The arguments
+   * are checked before the loop is asked for anything.
+   */
+  OkMcpResult viewTarget(const OkMcpArgs &args) {
+    OkMcpResult r;
+    bool        listing = !args.has("name");
+    std::string name    = args.getString("name", "");
+    bool        cutOut  = args.has("region");
+    int         rx      = 0;
+    int         ry      = 0;
+    int         cw      = 0;
+    int         ch      = 0;
+    if (cutOut) {
+      json        region = json::parse(args.getJson("region"), nullptr, false);
+      std::string why = okMcpReadRegion("view_target", region, rx, ry, cw, ch);
+      if (!why.empty()) {
+        r.setError(why);
         return r;
       }
-      px.swap(cut);
-      width  = cw;
-      height = ch;
     }
     int scale = args.getInt("scale", 1);
     if (scale < 1 || scale > MAX_SCALE) {
@@ -134,6 +149,48 @@ namespace {
     if (maxSize < 0) {
       r.setError("view_target: max_size must be 0 or more");
       return r;
+    }
+
+    std::shared_ptr<TargetRead> read = std::make_shared<TargetRead>();
+    read->found                      = false;
+    read->hasPixels                  = false;
+    read->width                      = 0;
+    read->height                     = 0;
+    bool ran                         = OkMcp::runOnLoop(
+        [listing, name, read] { readTarget(listing, name, *read); });
+    if (!ran) {
+      r.setError("view_target: did not run: the loop did not start it in "
+                 "time (is the app rendering?), or it has stopped");
+      return r;
+    }
+    if (listing) {
+      r.addJson(read->list.dump());
+      return r;
+    }
+    if (!read->found) {
+      r.setError("view_target: no render target named " + name);
+      return r;
+    }
+    if (!read->hasPixels) {
+      r.setError("view_target: " + name + " has no pixels yet");
+      return r;
+    }
+    std::vector<unsigned char> &px      = read->px;
+    int                         width   = read->width;
+    int                         height  = read->height;
+    int                         targetW = width;
+    int                         targetH = height;
+    if (cutOut) {
+      std::vector<unsigned char> cut;
+      if (!OkMcpImage::crop(px, width, height, rx, ry, cw, ch, cut)) {
+        r.setError("view_target: region is outside the " +
+                   std::to_string(width) + "x" + std::to_string(height) +
+                   " target");
+        return r;
+      }
+      px.swap(cut);
+      width  = cw;
+      height = ch;
     }
     // The result is crop, enlarge, shrink. When the shrink would undo most of
     // the enlarge, enlarge only as far as needed to still shrink to the same
@@ -166,9 +223,9 @@ namespace {
       r.setError("view_target: could not resize the capture");
       return r;
     }
-    r.addText(name + " " + std::to_string(target->getWidth()) + "x" +
-              std::to_string(target->getHeight()) + ", shown at " +
-              std::to_string(shownW) + "x" + std::to_string(shownH));
+    r.addText(name + " " + std::to_string(targetW) + "x" +
+              std::to_string(targetH) + ", shown at " + std::to_string(shownW) +
+              "x" + std::to_string(shownH));
     r.addImageRgba(shown, shownW, shownH);
     return r;
   }
@@ -297,6 +354,39 @@ namespace {
 
 }  // namespace
 
+bool okMcpReadIntAtLeast(const json &value, int least, int &out) {
+  if (!value.is_number()) {
+    return false;
+  }
+  double d = value.get<double>();
+  if (!std::isfinite(d) || d < least || std::floor(d) != d) {
+    return false;
+  }
+  out = d > static_cast<double>(INT_MAX) ? INT_MAX : static_cast<int>(d);
+  return true;
+}
+
+std::string okMcpReadRegion(const std::string &tool, const json &region, int &x,
+                            int &y, int &width, int &height) {
+  const std::array<const char *, 4> fields = {"x", "y", "width", "height"};
+  const std::array<int *, 4>        slots  = {&x, &y, &width, &height};
+  // A corner may sit on the edge; a side must be at least a pixel.
+  const std::array<int, 4>          least  = {0, 0, 1, 1};
+  const std::array<const char *, 4> wanted = {
+      "a non-negative integer",
+      "a non-negative integer",
+      "a positive integer",
+      "a positive integer",
+  };
+  for (size_t i = 0; i < fields.size(); i++) {
+    if (!region.is_object() || !region.contains(fields[i]) ||
+        !okMcpReadIntAtLeast(region[fields[i]], least[i], *slots[i])) {
+      return tool + ": region needs " + wanted[i] + " " + fields[i];
+    }
+  }
+  return "";
+}
+
 void OkMcp::registerEngineTools() {
   if (hasTool("view_target")) {
     return;
@@ -304,7 +394,7 @@ void OkMcp::registerEngineTools() {
   registerTool("view_target",
                "Capture a named render target (a view the application draws "
                "offscreen) as a PNG. Without name, lists the targets.",
-               VIEW_TARGET_SCHEMA, viewTarget, OkMcpThread::LOOP);
+               VIEW_TARGET_SCHEMA, viewTarget, OkMcpThread::REQUEST);
   registerTool("get_log",
                "Recent log lines of the running application, oldest first.",
                GET_LOG_SCHEMA, getLog, OkMcpThread::REQUEST);

@@ -81,6 +81,46 @@ TEST_CASE("view_target lists and captures named targets", "[mcp-engine]") {
       "view_target: max_size"));
 }
 
+TEST_CASE("view_target wants whole numbers in its region", "[mcp-engine]") {
+  TestGLFWContext ctx;
+  EngineGuard     guard;
+  OkRenderTarget  target;
+  REQUIRE(target.resize(8, 4));
+  REQUIRE(target.setName("test.region"));
+  target.bind();
+  glClearColor(0.0f, 1.0f, 0.0f, 1.0f);
+  glClear(GL_COLOR_BUFFER_BIT);
+  target.unbind();
+  // The same rules, and words, as view_frame's region.
+  REQUIRE(has(OkMcp::call("view_target",
+                          "{\"name\":\"test.region\",\"region\":"
+                          "{\"x\":1.5,\"y\":0,\"width\":2,\"height\":2}}"),
+              "view_target: region needs a non-negative integer x"));
+  REQUIRE(has(OkMcp::call("view_target",
+                          "{\"name\":\"test.region\",\"region\":"
+                          "{\"x\":0,\"y\":0,\"width\":0,\"height\":2}}"),
+              "view_target: region needs a positive integer width"));
+  REQUIRE(has(OkMcp::call("view_target",
+                          "{\"name\":\"test.region\",\"region\":"
+                          "{\"x\":0,\"y\":0,\"width\":2,\"height\":2.5}}"),
+              "view_target: region needs a positive integer height"));
+  REQUIRE(has(OkMcp::call("view_target", "{\"name\":\"test.region\",\"region\":"
+                                         "{\"x\":0,\"y\":0,\"width\":2}}"),
+              "view_target: region needs a positive integer height"));
+}
+
+TEST_CASE("view_target reads the target on the loop thread", "[mcp-engine]") {
+  EngineGuard guard;
+  // A loop that has stopped, and whose thread is not this one: the read
+  // is refused instead of being made here, where there may be no context.
+  OkMcp::setLoopActive(true);
+  OkMcp::setLoopActive(false);
+  std::string out = OkMcp::call("view_target", "{}");
+  OkMcp::resetLoop();
+  REQUIRE(has(out, "\"isError\":true"));
+  REQUIRE(has(out, "view_target: did not run"));
+}
+
 TEST_CASE("view_target reports a target with no pixels yet", "[mcp-engine]") {
   TestGLFWContext ctx;
   EngineGuard     guard;
