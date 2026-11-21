@@ -693,6 +693,12 @@ namespace {
     double seconds    = durationMs / kMsPerSecond;
     json   held       = onLoop([keys, mods, seconds]() -> json {
       OkInput *input = OkCore::getInput();
+      if (input == nullptr) {
+        // No engine (or one that has gone): nothing would receive them.
+        json r;
+        r["error"] = "no input to press keys on (the engine is not running)";
+        return r;
+      }
       // Modifiers first, so they are already down when the keys arrive,
       // and held for as long as the keys are.
       for (size_t i = 0; i < mods.size(); i++) {
@@ -1037,7 +1043,10 @@ namespace {
   }
 
   json getStateTool(const json & /*args*/) {
-    json state      = onLoop([]() -> json {
+    // The report travels under "state": with no camera it carries an
+    // "error" of its own ("no active camera"), which is part of the report,
+    // not a failed call -- loopFailed must only see the loop's own errors.
+    json answer = onLoop([]() -> json {
       json s    = cameraPoseJson();
       s["view"] = viewJson();  // the six numbers to pass back to `view`
 
@@ -1074,8 +1083,12 @@ namespace {
           s[it.key()] = it.value();
         }
       }
-      return s;
+      return json{{"state", s}};
     });
+    if (loopFailed(answer)) {
+      return loopError("get_state", answer);
+    }
+    json state      = answer["state"];
     state["memory"] = {{"resident_mb", residentMb()}};
     return textResult(state.dump(2));
   }

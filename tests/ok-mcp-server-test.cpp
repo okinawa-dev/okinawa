@@ -154,6 +154,27 @@ TEST_CASE("A stopped server's built-ins run nothing", "[mcp-server]") {
   std::string out = OkMcp::call("console", "");
   REQUIRE(has(out, "\"isError\":true"));
   REQUIRE(has(out, "console: did not run: the MCP server has stopped"));
+  // get_state too: a state it could not read is an error, not a report.
+  out = OkMcp::call("get_state", "");
+  REQUIRE(has(out, "\"isError\":true"));
+  REQUIRE(has(out, "get_state: did not run: the MCP server has stopped"));
+}
+
+TEST_CASE("Keys pressed with no input to take them are an error",
+          "[mcp-server]") {
+  RegistryGuard guard;
+  OkMcpServer   server(TEST_PORT + 1);
+  if (!server.start()) {
+    SKIP("port " << (TEST_PORT + 1) << " is used by something else here");
+  }
+  // No engine here, so OkCore has no input; the loop work runs inline.
+  std::string one = OkMcp::call("press_key", R"({"key":"w","duration_ms":1})");
+  std::string many =
+      OkMcp::call("press_keys", R"({"keys":["w"],"duration_ms":1})");
+  server.stop();
+  REQUIRE(has(one, "\"isError\":true"));
+  REQUIRE(has(one, "press_key: no input to press keys on"));
+  REQUIRE(has(many, "press_keys: no input to press keys on"));
 }
 
 namespace {
