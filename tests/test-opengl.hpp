@@ -6,15 +6,42 @@
 #include <stdexcept>
 
 /**
- * @brief Test GLFW context for OpenGL rendering.
+ * @brief GLFW, initialised once for the whole test process.
+ *
+ * Never terminated between test cases, and not at all: on macOS each
+ * glfwInit after a glfwTerminate launches Cocoa again inside the same
+ * process, and now and then that launch never finishes -- the run hangs
+ * in -[NSApplication run] waiting for an event, in whichever case
+ * happens to come next. Initialised once, Cocoa is launched once; the
+ * process exiting is what cleans up after it.
+ *
+ * @return false if GLFW could not be initialised.
+ */
+inline bool testGlfwInitOnce() {
+  static bool tried = false;
+  static bool ready = false;
+  if (!tried) {
+    tried = true;
+    ready = glfwInit() == GLFW_TRUE;
+  }
+  return ready;
+}
+
+/**
+ * @brief Test GLFW context for OpenGL rendering: a hidden window of its
+ *        own, created and destroyed with the test case. GLFW itself
+ *        outlives every case (see testGlfwInitOnce).
  */
 class TestGLFWContext {
 public:
   TestGLFWContext() {
-    if (!glfwInit()) {
+    if (!testGlfwInitOnce()) {
       throw std::runtime_error("Failed to initialize GLFW");
     }
 
+    // Hints are global and outlive a window: start from the defaults so
+    // whatever an earlier case set does not carry over.
+    glfwDefaultWindowHints();
     // Create a hidden window for OpenGL context
     glfwWindowHint(GLFW_SAMPLES, 4);  // 4x antialiasing
     glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
@@ -27,7 +54,6 @@ public:
 
     window = glfwCreateWindow(1, 1, "Test", nullptr, nullptr);
     if (!window) {
-      glfwTerminate();
       throw std::runtime_error("Failed to create GLFW window");
     }
     glfwMakeContextCurrent(window);
@@ -37,17 +63,20 @@ public:
     // the loader runs). The platform specifics live in okInitGlLoader().
     if (!okInitGlLoader()) {
       glfwDestroyWindow(window);
-      glfwTerminate();
       throw std::runtime_error("Failed to initialize the OpenGL loader");
     }
   }
 
   ~TestGLFWContext() {
     if (window) {
+      glfwMakeContextCurrent(nullptr);
       glfwDestroyWindow(window);
     }
-    glfwTerminate();
   }
+
+  // One window each: a copy would destroy it twice.
+  TestGLFWContext(const TestGLFWContext &)            = delete;
+  TestGLFWContext &operator=(const TestGLFWContext &) = delete;
 
 private:
   GLFWwindow *window;
