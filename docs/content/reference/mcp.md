@@ -597,7 +597,22 @@ OkConfig::setBool("window.resizable", true);   // before OkCore::initialize()
 With it on, the viewport and every camera's aspect ratio follow the
 framebuffer whenever it changes size, a camera added later is fitted
 to the shape the window has then, and `get_state` reports the new size
-under `window` -- the frame `view_frame` and `mouse` work in.
+under `window` -- the frame `view_frame` and `mouse` work in. With it
+off, only the viewport follows the framebuffer: no camera is touched.
+
+A camera that renders into an offscreen target of its own size (a
+preview panel, say) must keep that target's shape whatever the window
+does. Registered with `OkCore::addCamera` it would be reshaped with the
+rest, so it opts out:
+
+```cpp
+OkCamera *preview = new OkCamera("animator.preview", 256, 256);
+preview->setFollowsWindow(false);   // keeps 1:1 when the window resizes
+OkCore::addCamera(preview);
+```
+
+`followsWindow()` is `true` by default. `OkCore::fitCamerasToSurface(width,
+height)` is what a resize does to the cameras that follow it.
 
 ### An interface of its own
 

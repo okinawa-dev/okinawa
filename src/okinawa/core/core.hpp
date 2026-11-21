@@ -148,6 +148,11 @@ public:
 
   // Camera management
   static void addCamera(OkCamera *camera);
+  // Gives every camera that follows the window (OkCamera::followsWindow)
+  // the aspect of a width x height surface; a size that is not positive
+  // (a minimised window) changes nothing. The window's resize callback
+  // calls it when window.resizable is on.
+  static void fitCamerasToSurface(int width, int height);
   static void clearCameras();  // delete all cameras (install your own set)
   static void switchCamera(int index);
   static int  getCurrentCameraIndex() {

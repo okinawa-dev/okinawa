@@ -67,6 +67,20 @@ public:
     return aspectRatio;
   }
 
+  /**
+   * @brief Whether OkCore fits this camera to the window when the window
+   *        changes shape (and when the camera is added to a resizable
+   *        one). True by default; a camera that renders into an offscreen
+   *        target of its own size turns it off, so a resize does not
+   *        squash what it draws there.
+   */
+  void setFollowsWindow(bool follows) {
+    followsWindowShape = follows;
+  }
+  bool followsWindow() const {
+    return followsWindowShape;
+  }
+
   // Reposition this camera for the frame given the entity it observes (may be
   // null). Base camera does not track anything; subclasses (third-person,
   // top-down, fixed, ...) override.
@@ -201,6 +215,8 @@ private:
   // rebuild that always made a perspective would quietly undo it.
   bool  orthographic = false;
   float orthoHeight  = 100.0f;
+  // Whether a window resize reaches this camera (see setFollowsWindow).
+  bool  followsWindowShape;
   float fov;
   float near;
   float far;

@@ -33,10 +33,11 @@ OkCamera::OkCamera(const std::string &name, int width, int height)
   projection = glm::mat4(1.0f);
 
   // Set camera properties
-  aspectRatio = static_cast<float>(width) / static_cast<float>(height);
-  fov         = 45.0f;
-  near        = 0.1f;
-  far         = 100.0f;
+  aspectRatio        = static_cast<float>(width) / static_cast<float>(height);
+  followsWindowShape = true;
+  fov                = 45.0f;
+  near               = 0.1f;
+  far                = 100.0f;
 
   // Set default movement parameters (inherited from OkObject)
   maxVel = 500.0f;   // Maximum velocity in units per second

@@ -494,25 +494,44 @@ bool OkCore::initializeOpenGL(int width, int height) {
 }
 
 /**
- * @brief Keep the OpenGL viewport, and every camera's aspect ratio, in
- *        sync with the framebuffer size.
+ * @brief Keep the OpenGL viewport, and the aspect ratio of the cameras
+ *        that follow the window, in sync with the framebuffer size.
  *
  *        Everything else that depends on the size (the post-process
  *        target, the GUI scale, MCP captures and pointer mapping) reads
  *        the live framebuffer size each time, so only the cameras, which
- *        keep their aspect inside the projection, need telling.
+ *        keep their aspect inside the projection, need telling -- and
+ *        only in a window that was asked to be resizable: a fixed one
+ *        leaves a game's cameras exactly as it made them, whatever the
+ *        platform does to the framebuffer (a move to a screen of another
+ *        density, say).
  * @param width  New framebuffer width in pixels.
  * @param height New framebuffer height in pixels.
  */
 void OkCore::framebufferSizeCallback(GLFWwindow * /*window*/, int width,
                                      int height) {
   glViewport(0, 0, width, height);
+  if (OkConfig::getBool("window.resizable")) {
+    fitCamerasToSurface(width, height);
+  }
+}
+
+/**
+ * @brief Give every camera that follows the window the aspect of a
+ *        width x height surface. A camera that opted out (one rendering
+ *        into an offscreen target of its own size) is left alone.
+ * @param width  Surface width in pixels.
+ * @param height Surface height in pixels.
+ */
+void OkCore::fitCamerasToSurface(int width, int height) {
   if (width <= 0 || height <= 0) {
     return;  // minimised: there is no shape to fit
   }
   float aspect = static_cast<float>(width) / static_cast<float>(height);
   for (size_t i = 0; i < _cameras.size(); i++) {
-    _cameras[i]->setAspectRatio(aspect);
+    if (_cameras[i] != nullptr && _cameras[i]->followsWindow()) {
+      _cameras[i]->setAspectRatio(aspect);
+    }
   }
 }
 
@@ -1097,10 +1116,12 @@ void OkCore::clearCameras() {
  */
 void OkCore::addCamera(OkCamera *camera) {
   _cameras.push_back(camera);
-  // A resizable window may already have changed shape since the size
-  // the application built the camera for. A fixed one has not, and a
-  // game's cameras are left exactly as it made them.
-  if (camera != nullptr && _window != nullptr &&
+  // In a resizable window the size the application built the camera for
+  // may be out of date: the person can have resized it since, so the
+  // camera is fitted to the shape the window has now. In a fixed window,
+  // and for a camera that does not follow the window (an offscreen
+  // target's), the camera is left exactly as the application made it.
+  if (camera != nullptr && _window != nullptr && camera->followsWindow() &&
       OkConfig::getBool("window.resizable")) {
     int width  = 0;
     int height = 0;

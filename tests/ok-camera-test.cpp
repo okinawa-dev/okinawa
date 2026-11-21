@@ -1,4 +1,5 @@
 #include "okinawa/core/camera.hpp"
+#include "okinawa/core/core.hpp"
 #include "okinawa/math/point.hpp"
 #include "okinawa/math/ray.hpp"
 #include <catch2/catch_test_macros.hpp>
@@ -170,4 +171,31 @@ TEST_CASE("A camera's aspect ratio can follow its surface", "[camera]") {
     cam.setAspectRatio(std::nanf(""));
     REQUIRE(cam.getAspectRatio() == 2.0f);
   }
+}
+
+TEST_CASE("Cameras that follow the window are fitted to it; others are not",
+          "[camera]") {
+  // No window: addCamera fits nothing, so every camera starts at 4:3.
+  OkCore::clearCameras();
+  OkCamera *onScreen  = new OkCamera("on-screen", WIDTH, HEIGHT);
+  OkCamera *offscreen = new OkCamera("offscreen", WIDTH, HEIGHT);
+  REQUIRE(onScreen->followsWindow());  // the default
+  offscreen->setFollowsWindow(false);
+  REQUIRE_FALSE(offscreen->followsWindow());
+  OkCore::addCamera(onScreen);
+  OkCore::addCamera(offscreen);
+
+  OkCore::fitCamerasToSurface(1000, 500);
+  float onAspect  = onScreen->getAspectRatio();
+  float offAspect = offscreen->getAspectRatio();
+
+  SECTION("A surface with no shape fits nothing") {
+    OkCore::fitCamerasToSurface(0, 500);
+    OkCore::fitCamerasToSurface(1000, -1);
+    onAspect = onScreen->getAspectRatio();
+  }
+  // Deletes both cameras, and leaves none for the next test.
+  OkCore::clearCameras();
+  REQUIRE(onAspect == 2.0f);
+  REQUIRE(offAspect == static_cast<float>(WIDTH) / HEIGHT);
 }
