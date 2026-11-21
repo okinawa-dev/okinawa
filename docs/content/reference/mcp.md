@@ -431,7 +431,12 @@ Each tool says where its handler runs, with the last argument of
   thread would stop the very frames it is waiting for. Such a handler
   must not touch OpenGL or engine state directly; it reaches them
   through `OkMcp::runOnLoop`. `jobs`, `wait_frames`, `get_log` and
-  `view_target` are REQUEST tools.
+  `view_target` are REQUEST tools. **To reach a LOOP tool from a
+  REQUEST handler, use `OkMcp::dispatch` (or wrap the work in
+  `runOnLoop`), never `OkMcp::call`**: `call` runs the tool on the
+  calling thread whatever its `OkMcpThread`, so from a REQUEST handler
+  it would run a LOOP handler on the HTTP thread, with no OpenGL
+  context.
 
 ```cpp
 static bool OkMcp::runOnLoop(const std::function<void()> &work,
@@ -586,7 +591,10 @@ tool **on the calling thread**, whatever its `OkMcpThread`, and returns
 the MCP result object as JSON text -- the same answer an agent gets.
 No HTTP, no server, no running loop: it is how the engine's own tests
 check its tools, and how an application's tests can check its own. It
-is also safe from code already on the loop thread. The engine tools
+is also safe from code already on the loop thread -- and only there:
+from a REQUEST handler or any other thread, a LOOP tool is reached with
+`OkMcp::dispatch(name, argumentsJson)`, which queues it for the loop as
+the server does. The engine tools
 (`view_target`, `get_log`, `jobs`, `wait_frames`) are registered when
 the server starts; a test that has no server registers them with
 `OkMcp::registerEngineTools()`. `OkMcp::validate(schema, arguments)`
@@ -630,9 +638,30 @@ needs to feed the injected pointer to that library, or the agent's
 `mouse` calls never reach a panel: see [What the application has to
 do](#what-the-application-has-to-do) above.
 
+**Injected keys and modifiers are the same.** `press_key` and
+`press_keys` hold keys in `OkInput` (`isKeyHeld`, `isKeyJustPressed`),
+not in the window system, so a UI library whose backend reads the
+window system never sees them: they reach Dear ImGui only if the
+application forwards them, as it does the pointer -- `io.AddKeyEvent`
+for each key it cares about, and the modifiers (`press_key`'s
+`modifiers` are held as the left-hand `ctrl`, `shift`, `alt` and
+`super` keys) as `ImGuiMod_Ctrl`, `ImGuiMod_Shift`, `ImGuiMod_Alt` and
+`ImGuiMod_Super`. An agent's keyboard shortcut for a panel works only
+once that is done.
+
+**A LOOP handler must not call ImGui.** Within a frame, `OkCore::loop`
+runs the overlay callback (where an application that draws with Dear
+ImGui renders its frame), then the queued LOOP tool calls, then swaps
+the buffers.
+So a LOOP handler runs after the ImGui frame has been rendered and
+before the next one begins, outside any frame: an ImGui call there
+asserts or acts on a frame that is already finished. A tool that has to
+change the interface changes the application's own state, and the next
+frame's interface code reads it.
+
 ## Compile-time toggle
 
-The server is compiled in by default and guarded by `OKINAWA_WITH_MCP` (xmake option `mcp`). Exclude it from lean builds with `xmake f --mcp=n`, or be explicit with `--mcp=y`. When excluded, no MCP/HTTP code or its header-only dependencies land in the binary.
+The server is guarded by `OKINAWA_WITH_MCP`, decided by the compiler in `mcp-config.hpp`: **on in debug builds, off in release** (release defines `NDEBUG`). Two xmake options override that default, and at most one should be set: `xmake f --mcp=y` forces it on (MCP in a release build, say), `xmake f --no-mcp=y` forces it off (a lean debug build). When it is off, no MCP/HTTP server code lands in the binary; the `OkMcp` registry, the engine tools and the loop queue are still compiled, so an application builds the same either way.
 
 ## OkMcpServer methods
 
@@ -640,7 +669,7 @@ The server is compiled in by default and guarded by `OKINAWA_WITH_MCP` (xmake op
 
 | Method | Purpose |
 | --- | --- |
-| `OkMcpServer(int port)` | Construct bound to a port. |
+| `OkMcpServer(int port)` | Construct for a port. Nothing is bound yet: the bind happens in `start()`. |
 | `bool start()` | Bind `127.0.0.1:port` on the calling thread, register the built-in and engine tools, and start serving on a thread of its own. `false` when the port cannot be bound; nothing is served then. |
 | `const std::string &startError()` | Why the last `start()` failed (`port N is in use`, or `could not listen on port N`); empty after one that worked. |
 | `void stop()` | Stop the server and join its thread. From then on the built-ins refuse to run, so nothing they do reaches the engine after it returns. Stop the loop first (`OkCore::exit` does) so requests waiting for a frame answer at once. |

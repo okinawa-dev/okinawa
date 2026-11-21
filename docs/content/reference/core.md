@@ -57,7 +57,9 @@ OkCore::loop(stepCallback, drawCallback);
 
 Pass an empty function to remove it. The order within a frame is: scene,
 draw callback, post-process composite, cameras, interface pass, overlay
-callback, swap.
+callback, the work other threads queued for the loop (`OkMcp::runOnLoop`
+from jobs, LOOP tool calls), swap. That queue is drained every frame in
+every build, whether or not the MCP server runs.
 
 ### Icons, and where an application is run from
 

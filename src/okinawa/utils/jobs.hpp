@@ -85,8 +85,8 @@ public:
   // job's own thread cannot be joined, so it is detached and left to
   // finish on its own.
   static void shutdown();
-  // Accepts new jobs again after shutdown(). For tests and for
-  // applications that restart their engine.
+  // Accepts new jobs again after shutdown(). Called by OkCore::initialize,
+  // so an engine initialised again after exit runs jobs; also for tests.
   static void reopen();
 
   static const double KEEP_FINISHED_SECONDS;
