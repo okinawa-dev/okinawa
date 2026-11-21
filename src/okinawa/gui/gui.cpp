@@ -439,7 +439,10 @@ void OkGui::draw() {
   glDisable(GL_DEPTH_TEST);
   glDisable(GL_CULL_FACE);
   glEnable(GL_BLEND);
-  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  // Alpha apart from the colour, so an interface drawn into a target
+  // leaves the coverage it adds there, not its alpha squared.
+  glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE,
+                      GL_ONE_MINUS_SRC_ALPHA);
 
   // Layers, far to near (the list is kept sorted by order).
   for (std::size_t i = 0; i < _layers.size(); i++) {

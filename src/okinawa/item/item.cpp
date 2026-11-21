@@ -852,11 +852,19 @@ void OkItem::_beginMaterial(unsigned int program, const OkMaterial &mat) {
   // drawn behind it later in the same pass. The solid modes touch no
   // blending state at all -- an interface pass runs with blending on,
   // and its items are solid ones.
+  //
+  // Alpha is blended apart from the colour: what a target keeps in its
+  // alpha is how much of each pixel is covered, for whoever composites
+  // it later, and with the colour's factors a pane of one half over
+  // nothing leaves a quarter (its alpha squared), over a solid wall
+  // three quarters. Coverage adds as "over" does whatever the colour
+  // does, so the additive mode covers the same way.
   if (mat.isBlended() && !inShadowPass()) {
     glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, mat.blend == OK_BLEND_ADDITIVE
-                                  ? GL_ONE
-                                  : GL_ONE_MINUS_SRC_ALPHA);
+    glBlendFuncSeparate(GL_SRC_ALPHA,
+                        mat.blend == OK_BLEND_ADDITIVE ? GL_ONE
+                                                       : GL_ONE_MINUS_SRC_ALPHA,
+                        GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glDepthMask(GL_FALSE);
   }
 }
@@ -866,7 +874,8 @@ void OkItem::_endMaterial(unsigned int program, const OkMaterial &mat) {
       materialLocations(static_cast<GLuint>(program));
   if (mat.isBlended() && !inShadowPass()) {
     glDepthMask(GL_TRUE);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE,
+                        GL_ONE_MINUS_SRC_ALPHA);
     glDisable(GL_BLEND);
   }
   if (mat.unlit) {

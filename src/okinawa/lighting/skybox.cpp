@@ -239,9 +239,11 @@ void OkSkybox::drawSun(float camX, float camY, float camZ) {
   _sunDisc->setTintColor(r, g, b, fade);
 
   glEnable(GL_BLEND);
-  glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+  // Additive colour; alpha as coverage, as every blended pass does.
+  glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
   _sunDisc->draw();
-  glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE,
+                      GL_ONE_MINUS_SRC_ALPHA);
   glDisable(GL_BLEND);
 }
 

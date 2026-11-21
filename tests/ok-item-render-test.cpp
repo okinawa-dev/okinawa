@@ -181,6 +181,48 @@ TEST_CASE("A surface seen through is mixed with the solid one behind it",
   delete wall;
 }
 
+TEST_CASE("A surface seen through leaves the coverage it adds in the target",
+          "[item][render][alpha]") {
+  TestGLFWContext context;
+  Stage           stage;
+  REQUIRE(stage.program != 0);
+  REQUIRE(stage.target.isValid());
+
+  // A target that will be composited somewhere else holds in its alpha
+  // how much of each pixel is covered: half a pane over nothing is half
+  // covered, and over something solid is wholly covered. Blending alpha
+  // with the colour's factors squares the pane's alpha instead -- a
+  // quarter over nothing, three quarters over a solid wall.
+  OkItem *pane = quadItem("pane", NEAR_Z, 0.0f, 0.0f, 1.0f);
+  pane->setBlendMode(OK_BLEND_ALPHA);
+  pane->setOpacity(0.5f);
+  OkItem *wall = quadItem("wall", FAR_Z, 1.0f, 0.0f, 0.0f);
+
+  stage.begin();
+  glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+  glClear(GL_COLOR_BUFFER_BIT);
+  Stage::draw({pane});
+  std::array<float, 4> overNothing = Stage::pixel(MID, MID);
+  stage.end();
+  CAPTURE(overNothing[0], overNothing[1], overNothing[2], overNothing[3]);
+  REQUIRE(close(overNothing[2], 0.5f));
+  REQUIRE(close(overNothing[3], 0.5f));
+
+  stage.begin();
+  glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+  glClear(GL_COLOR_BUFFER_BIT);
+  Stage::draw({pane, wall});
+  std::array<float, 4> overWall = Stage::pixel(MID, MID);
+  stage.end();
+  CAPTURE(overWall[0], overWall[1], overWall[2], overWall[3]);
+  REQUIRE(close(overWall[0], 0.5f));
+  REQUIRE(close(overWall[2], 0.5f));
+  REQUIRE(close(overWall[3], 1.0f));
+
+  delete pane;
+  delete wall;
+}
+
 TEST_CASE("One item draws its solid range and its range seen through",
           "[item][render]") {
   TestGLFWContext context;
