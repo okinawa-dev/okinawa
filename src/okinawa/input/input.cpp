@@ -341,24 +341,18 @@ std::string OkInput::drainChars() {
  * @param key             The key to inject.
  * @param durationSeconds How long the key should read as pressed.
  */
-// How long the injected pointer goes on speaking after the last call
-// that touched it. Long enough that a gesture arriving as several MCP
-// calls is one drive, short enough that a person reaching for their own
-// mouse does not have to wait for it.
-static const double POINTER_DRIVE_SECONDS = 2.0;
-
 bool OkInput::injectedPointerUsed() const {
-  return _pointerUntil > 0.0 && glfwGetTime() < _pointerUntil;
+  return _pointer.driving(glfwGetTime());
 }
 
 void OkInput::injectPointerTo(double x, double y) {
   _pointer.moveTo(x, y);
-  _pointerUntil = glfwGetTime() + POINTER_DRIVE_SECONDS;
+  _pointer.touch(glfwGetTime());
 }
 
 void OkInput::injectPointerBy(double dx, double dy) {
   _pointer.moveBy(dx, dy);
-  _pointerUntil = glfwGetTime() + POINTER_DRIVE_SECONDS;
+  _pointer.touch(glfwGetTime());
 }
 
 void OkInput::injectPointerButton(int button, bool down) {
@@ -369,12 +363,12 @@ void OkInput::injectPointerButton(int button, bool down) {
   // the pointer there, so a hover-based interface sees it arrive first:
   // see OkInjectedPointer.
   _pointer.button(button, down);
-  _pointerUntil = glfwGetTime() + POINTER_DRIVE_SECONDS;
+  _pointer.touch(glfwGetTime());
 }
 
 void OkInput::injectPointerWheel(double notches) {
   _pointer.wheel(notches);
-  _pointerUntil = glfwGetTime() + POINTER_DRIVE_SECONDS;
+  _pointer.touch(glfwGetTime());
 }
 
 void OkInput::injectKey(OkKey key, double durationSeconds) {

@@ -30,6 +30,11 @@ public:
   static const int BUTTONS = 3;
   // How many frames the pointer is seen still before a press there.
   static const int SETTLE_FRAMES = 2;
+  // How long the drive goes on after the last call that touched it, in
+  // seconds. Long enough that a gesture arriving as several MCP calls is
+  // one drive, short enough that a person reaching for their own mouse
+  // does not have to wait for it.
+  static constexpr double DRIVE_SECONDS = 2.0;
 
   OkInjectedPointer();
 
@@ -46,6 +51,21 @@ public:
 
   // Drop whatever is waiting and let every button go; the position stays.
   void clear();
+
+  /**
+   * @brief THE DRIVE: whether the pointer speaks for itself right now.
+   *
+   * touch() starts or extends it to DRIVE_SECONDS from `now`. It goes
+   * quiet on its own after that -- but never while a button is held or
+   * something is still waiting to be delivered: an application that
+   * stops feeding a pointer whose button is down leaves the button stuck
+   * in its interface, and a slow drag would come apart in the middle.
+   * end() stops it at once (the physical mouse moved) and lets every
+   * button go, so a drive never ends with a button held.
+   */
+  void touch(double now);
+  bool driving(double now) const;
+  void end();
 
   double x() const {
     return _x;
@@ -95,6 +115,9 @@ private:
   long _frame;
   long _movedFrame;
   long _pressFrame[BUTTONS];
+  // When the drive goes quiet, on the caller's clock; zero when it is
+  // not running.
+  double _until;
 };
 
 #endif

@@ -195,3 +195,57 @@ TEST_CASE("A button out of range is ignored", "[input][pointer]") {
   REQUIRE_FALSE(pointer.down(-1));
   REQUIRE_FALSE(pointer.down(OkInjectedPointer::BUTTONS));
 }
+
+// THE DRIVE: whether the injected pointer is speaking for itself right
+// now, on an explicit clock. It goes quiet a while after the last call --
+// but never with a button held, or an application feeding it into its
+// interface would stop on a button that is down and leave it stuck there,
+// or split a slow drag in two.
+
+TEST_CASE("The drive goes quiet a while after the last call",
+          "[input][pointer][drive]") {
+  OkInjectedPointer pointer;
+  REQUIRE_FALSE(pointer.driving(0.0));
+  pointer.touch(10.0);
+  REQUIRE(pointer.driving(10.0));
+  REQUIRE(pointer.driving(10.0 + OkInjectedPointer::DRIVE_SECONDS * 0.5));
+  REQUIRE_FALSE(pointer.driving(10.0 + OkInjectedPointer::DRIVE_SECONDS));
+}
+
+TEST_CASE("A held button keeps the drive alive until it is let go",
+          "[input][pointer][drive]") {
+  OkInjectedPointer pointer;
+  pointer.touch(0.0);
+  pointer.button(0, true);
+  frame(pointer);
+  REQUIRE(pointer.down(0));
+  const double later = OkInjectedPointer::DRIVE_SECONDS * 10.0;
+  REQUIRE(pointer.driving(later));
+  frame(pointer);
+  pointer.button(0, false);
+  REQUIRE_FALSE(pointer.driving(later));
+}
+
+TEST_CASE("Input still waiting keeps the drive alive",
+          "[input][pointer][drive]") {
+  OkInjectedPointer pointer;
+  pointer.touch(0.0);
+  pointer.moveTo(4.0, 4.0);
+  pointer.button(0, true);
+  REQUIRE(pointer.pending());
+  REQUIRE(pointer.driving(OkInjectedPointer::DRIVE_SECONDS * 10.0));
+}
+
+TEST_CASE("Ending the drive lets every injected button go",
+          "[input][pointer][drive]") {
+  OkInjectedPointer pointer;
+  pointer.touch(0.0);
+  pointer.button(2, true);
+  frame(pointer);
+  REQUIRE(pointer.down(2));
+  pointer.end();
+  REQUIRE_FALSE(pointer.driving(0.0));
+  REQUIRE_FALSE(pointer.down(2));
+  REQUIRE_FALSE(pointer.anyDown());
+  REQUIRE_FALSE(pointer.pending());
+}

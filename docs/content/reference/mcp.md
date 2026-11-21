@@ -94,19 +94,30 @@ window system. With Dear ImGui, between the backend's new frame and
 your own:
 
 ```cpp
+static bool fed[3] = {false, false, false};  // what ImGui was last told
 OkInput *input = OkCore::getInput();
+ImGuiIO &io    = ImGui::GetIO();
 if (input != nullptr && input->injectedPointerUsed()) {
-  ImGuiIO &io = ImGui::GetIO();
   double px = 0.0;
   double py = 0.0;
   input->injectedPointer(&px, &py);
   io.AddMousePosEvent(static_cast<float>(px), static_cast<float>(py));
   for (int b = 0; b < 3; b++) {
-    io.AddMouseButtonEvent(b, input->injectedButton(b));
+    fed[b] = input->injectedButton(b);
+    io.AddMouseButtonEvent(b, fed[b]);
   }
   double wheel = input->takeInjectedWheel();   // read once: clears it
   if (wheel != 0.0) {
     io.AddMouseWheelEvent(0.0f, static_cast<float>(wheel));
+  }
+} else {
+  // The drive ended (the person's mouse moved): let go in ImGui of
+  // whatever it was told is held, or the button stays down there.
+  for (int b = 0; b < 3; b++) {
+    if (fed[b]) {
+      io.AddMouseButtonEvent(b, false);
+      fed[b] = false;
+    }
   }
 }
 ```
@@ -128,6 +139,18 @@ call, and the instant the physical mouse moves**: a hand on the desk
 beats anything driving from outside. Fed unconditionally once it had
 been used, it pushes a stale position every frame and the person at the
 window finds their own mouse does nothing.
+
+**The drive never goes quiet with a button held.** While an injected
+button is down, or a press or the steps of a drag are still waiting to
+be delivered, `injectedPointerUsed()` stays true however long the
+agent takes between calls: an application that stopped feeding a held
+button would leave it stuck down in its interface, and a slow drag
+would come apart in the middle. Only the physical mouse ends it then,
+and when it does every injected button reads released
+(`injectedButton()` is false for all three) on the same frame
+`injectedPointerUsed()` turns false. What the application had told its
+interface is held, it has to release there itself, as the `else` above
+does.
 
 ## Taking the keyboard, and giving it back
 

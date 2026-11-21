@@ -139,13 +139,19 @@ public:
    * interface pushes a stale position every frame and the person at the
    * window finds their own mouse does nothing: an agent that touched
    * the pointer once takes it for good.
+   *
+   * It does NOT go quiet while an injected button is held or input is
+   * still waiting to be delivered: an application that stops feeding a
+   * pointer whose button is down leaves the button stuck in its
+   * interface. When the physical mouse moves, the drive ends at once and
+   * every injected button reads released: an application that fed a
+   * press into its interface releases it there when this turns false.
    */
   bool injectedPointerUsed() const;
 
   /** @brief Give the pointer back to the person at the window. */
   void clearInjectedPointer() {
-    _pointerUntil = 0.0;
-    _pointer.clear();
+    _pointer.end();
   }
 
   // Enable/disable physical (keyboard/mouse) input. When disabled, process()
@@ -379,12 +385,6 @@ private:
   // what the wheel has turned since somebody last read it, and what is
   // waiting to be delivered on a later frame.
   OkInjectedPointer _pointer;
-  // When the injected pointer stops speaking for itself. Refreshed by
-  // every call, so a gesture made of several -- press, move, move,
-  // release -- is one continuous drive rather than four that expire
-  // between the parts.
-  double _pointerUntil = 0.0;
-
   // Pointer lock state: true while the cursor is captured for mouse-look.
   bool _cursorCaptured;
   // Whether a click may take the pointer at all (see the setter).

@@ -7,6 +7,7 @@ OkInjectedPointer::OkInjectedPointer() {
   _tailY = 0.0;
   _wheel = 0.0;
   _frame = 0;
+  _until = 0.0;
   // Long enough ago that a press with no move before it is not held.
   _movedFrame = -SETTLE_FRAMES;
   for (int i = 0; i < BUTTONS; i++) {
@@ -122,6 +123,22 @@ void OkInjectedPointer::clear() {
   for (int i = 0; i < BUTTONS; i++) {
     _down[i] = false;
   }
+}
+
+void OkInjectedPointer::touch(double now) {
+  _until = now + DRIVE_SECONDS;
+}
+
+bool OkInjectedPointer::driving(double now) const {
+  if (_until <= 0.0) {
+    return false;
+  }
+  return now < _until || anyDown() || pending();
+}
+
+void OkInjectedPointer::end() {
+  _until = 0.0;
+  clear();
 }
 
 bool OkInjectedPointer::anyDown() const {
