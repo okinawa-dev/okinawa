@@ -19,7 +19,7 @@ The server exposes these tools to a connected agent, followed by any the applica
 | `screenshot` | Writes the current frame to a PNG file on disk (for a human) and returns the path. Optional `path` (default `okinawa-screenshot.png`). |
 | `press_key` | Holds a key for a duration to drive the app for gameplay: W/A/S/D move, SPACE/T/R/F are actions, 1-9 switch camera, arrows turn. Args: `key`, `duration_ms` (default 120), and `modifiers`, an array of `ctrl`, `shift`, `alt` and `super`, held for the same time as the key (they go down first, so they are already held when the key arrives). `key` is any name `OkKeys` knows -- see the key names below. Returns the resulting camera pose; an application with no camera gets a pose that says so, and the keys were still held. (For positioning the view, use `view` instead.) |
 | `press_keys` | Holds several keys at once (e.g. W and D for diagonal movement). Args: `keys` (an array of key names, the same ones `press_key` takes), `duration_ms`, `modifiers`. A name that is not a key is refused before anything is pressed. |
-| `mouse` | **The pointer tool.** Moves the pointer, presses its buttons, drags with one held, or turns the wheel. `action` is `move`, `down`, `up`, `click`, `drag` or `wheel`. **Everything is in window pixels, origin at the top left** -- the same frame a screenshot is in, so a place seen in an image can be named here without converting anything. `move` takes an absolute `x`,`y` or a relative `dx`,`dy`; `drag` goes from `x`,`y` to `to_x`,`to_y` with the `button` held, delivered in `steps` moves (default 12); `wheel` turns by `notches`, positive away from the hand. `button` is `left`, `right` or `middle` (default left). Returns where the pointer ended up. See below on what an application has to do to receive it. |
+| `mouse` | **The pointer tool.** Moves the pointer, presses its buttons, drags with one held, or turns the wheel. `action` is `move`, `down`, `up`, `click`, `drag` or `wheel`. **Everything is in window pixels, origin at the top left** -- the same frame a screenshot is in, so a place seen in an image can be named here without converting anything. `move` takes an absolute `x`,`y` or a relative `dx`,`dy`; `drag` goes from `x`,`y` to `to_x`,`to_y` with the `button` held, delivered in `steps` moves (default 12); `wheel` turns by `notches`, positive away from the hand. `button` is `left`, `right` or `middle` (default left). **A press arrives after the pointer does**: `click`, `down` and the start of a `drag` move the pointer first and put the button down `OkInjectedPointer::SETTLE_FRAMES` (2) frames later, as a hand would, so a hover-based interface (Dear ImGui) sees the pointer there before the press. Returns where the pointer ended up, once everything has been delivered. See below on what an application has to do to receive it. |
 | `view` | **The camera tool.** Sets the whole viewpoint in one call. `camera` (optional) activates a camera **by its registered name** (`get_state` lists them under `cameras`); the tool then drives the *active* camera and never force-switches on its own. `x`, `y`, `z` place the avatar. Orbit cameras take `yaw_deg` (compass facing), `pitch_deg` (tilt; negative looks down, `~-89` = top-down) and `distance` (metres back); overhead/fixed cameras take just `distance` (their height). All fields optional; an omitted field keeps its current value. Persistent (survives input). `get_state` returns the same values, with the active camera's name, under `view` — reproduce any viewpoint by passing them straight back. Returns the resulting view. **It says when it cannot**, and changes nothing then, the active camera included: `x`/`y`/`z` with no avatar to place, `yaw_deg`/`pitch_deg`/`distance` with no camera to drive, and `yaw_deg`/`pitch_deg` on a camera that does not orbit (it takes `distance`) are each an error naming what is missing, not the unchanged view answered as if it had worked. An unknown `camera` name is an error too. |
 | `set_item_visible` | Show/hide scene items by name to isolate geometry. With `prefix: true` it applies to every item whose name starts with `name` (e.g. `tree_` to hide every tree at once, or `tree_oak_` to narrow it further); otherwise it toggles the single item with that exact `name`. Returns how many items changed. |
 | `console` | Runs one console command line, exactly as if it had been typed into the drop-down console and submitted, and returns what it printed. Arg: `line` (e.g. `time 22`, `set shadows.cascades 3`); with no `line` it returns the registered command names instead. The console does not need to be open, and its open state is left as it was found. This is how an agent drives the console — see the note below on why typing it key by key is not a real option. |
@@ -64,8 +64,19 @@ way -- multiply by `window.width` over the image's own width first.
 {"action": "wheel", "notches": 3}
 ```
 
-Two things are deliberate and neither is free to change:
+Three things are deliberate and none is free to change:
 
+- **A press waits until the pointer has been seen where it is.** The
+  pointer moves at once; the button goes down only once the pointer has
+  been seen still there for `OkInjectedPointer::SETTLE_FRAMES` (2)
+  frames. A hover-based interface decides what is under the pointer
+  from the frames before the press, and a press on the frame the pointer
+  arrives is a press on whatever it used to be over: Dear ImGui counts
+  an item that allows overlap (a tab) as hovered only once it was
+  hovered the frame before, so a click moved and pressed at once never
+  reaches a tab. Whatever follows the press -- the release, the moves of
+  a drag -- waits behind it in order, one move or button change a frame,
+  and a release never lands on its own press's frame.
 - **A click holds its button for about four frames.** An interface that
   never sees the button held does not see a click at all.
 - **A drag is delivered in steps, a frame apart.** Half of what an
@@ -102,6 +113,14 @@ if (input != nullptr && input->injectedPointerUsed()) {
 
 `takeInjectedWheel` clears what it returns, so read it once a frame: a
 notch delivered twice is one turn of the wheel doing two steps.
+
+Feed the state as it reads **each frame, as it is**, and do not hold a
+press back yourself: the engine already delivers a press
+`OkInjectedPointer::SETTLE_FRAMES` frames after the pointer arrives
+(`OkInput::process` counts the frames), which is what Dear ImGui needs
+to see a tab hovered before it is clicked. An application that added a
+delay of its own for this can drop it. `injectedPointerPending()` says
+whether something asked for is still waiting to be shown.
 
 And ask `injectedPointerUsed()` every frame rather than remembering the
 answer. The injected pointer **goes quiet two seconds after the last

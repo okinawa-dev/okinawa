@@ -2,6 +2,7 @@
 #define OK_INPUT_HPP
 
 #include "../core/gl_config.hpp"  // IWYU pragma: keep
+#include "injected_pointer.hpp"
 #include "keys.hpp"
 #include <array>
 #include <string>
@@ -103,12 +104,12 @@ public:
 
   /** @brief Where the injected pointer is, in window pixels. */
   void injectedPointer(double *x, double *y) const {
-    *x = _pointerX;
-    *y = _pointerY;
+    *x = _pointer.x();
+    *y = _pointer.y();
   }
   /** @brief Whether an injected button is held. 0 left, 1 right, 2 middle. */
   bool injectedButton(int button) const {
-    return button >= 0 && button < POINTER_BUTTONS && _pointerDown[button];
+    return _pointer.down(button);
   }
   /**
    * @brief The wheel turned since this was last asked, and clears it.
@@ -117,9 +118,17 @@ public:
    * a piece that rises two steps for one turn of the wheel.
    */
   double takeInjectedWheel() {
-    double had    = _pointerWheel;
-    _pointerWheel = 0.0;
-    return had;
+    return _pointer.takeWheel();
+  }
+  /**
+   * @brief Whether injected pointer input is still waiting to be shown.
+   *
+   * A press is held back until the pointer has been seen where it is
+   * for OkInjectedPointer::SETTLE_FRAMES frames, and what follows it
+   * waits behind it: see OkInjectedPointer.
+   */
+  bool injectedPointerPending() const {
+    return _pointer.pending();
   }
   /**
    * @brief Whether the injected pointer is being driven RIGHT NOW.
@@ -136,9 +145,7 @@ public:
   /** @brief Give the pointer back to the person at the window. */
   void clearInjectedPointer() {
     _pointerUntil = 0.0;
-    for (int i = 0; i < POINTER_BUTTONS; i++) {
-      _pointerDown[i] = false;
-    }
+    _pointer.clear();
   }
 
   // Enable/disable physical (keyboard/mouse) input. When disabled, process()
@@ -369,12 +376,9 @@ private:
   bool _blockIsHold = false;
 
   // The injected pointer: where it is, which of its buttons are held,
-  // and what the wheel has turned since somebody last read it.
-  static const int POINTER_BUTTONS               = 3;
-  double           _pointerX                     = 0.0;
-  double           _pointerY                     = 0.0;
-  bool             _pointerDown[POINTER_BUTTONS] = {false, false, false};
-  double           _pointerWheel                 = 0.0;
+  // what the wheel has turned since somebody last read it, and what is
+  // waiting to be delivered on a later frame.
+  OkInjectedPointer _pointer;
   // When the injected pointer stops speaking for itself. Refreshed by
   // every call, so a gesture made of several -- press, move, move,
   // release -- is one continuous drive rather than four that expire

@@ -126,6 +126,10 @@ void OkInput::consumeKeyUntilReleased(OkKey key) {
 }
 
 void OkInput::process() {
+  // The injected pointer's frame begins with everyone else's: a press
+  // held back until the pointer has been seen where it is counts frames.
+  _pointer.frame();
+
   if (!_window)
     return;
 
@@ -348,27 +352,28 @@ bool OkInput::injectedPointerUsed() const {
 }
 
 void OkInput::injectPointerTo(double x, double y) {
-  _pointerX     = x;
-  _pointerY     = y;
+  _pointer.moveTo(x, y);
   _pointerUntil = glfwGetTime() + POINTER_DRIVE_SECONDS;
 }
 
 void OkInput::injectPointerBy(double dx, double dy) {
-  _pointerX += dx;
-  _pointerY += dy;
+  _pointer.moveBy(dx, dy);
   _pointerUntil = glfwGetTime() + POINTER_DRIVE_SECONDS;
 }
 
 void OkInput::injectPointerButton(int button, bool down) {
-  if (button < 0 || button >= POINTER_BUTTONS) {
+  if (button < 0 || button >= OkInjectedPointer::BUTTONS) {
     return;
   }
-  _pointerDown[button] = down;
-  _pointerUntil        = glfwGetTime() + POINTER_DRIVE_SECONDS;
+  // A press is delivered a couple of frames after the move that brought
+  // the pointer there, so a hover-based interface sees it arrive first:
+  // see OkInjectedPointer.
+  _pointer.button(button, down);
+  _pointerUntil = glfwGetTime() + POINTER_DRIVE_SECONDS;
 }
 
 void OkInput::injectPointerWheel(double notches) {
-  _pointerWheel += notches;
+  _pointer.wheel(notches);
   _pointerUntil = glfwGetTime() + POINTER_DRIVE_SECONDS;
 }
 

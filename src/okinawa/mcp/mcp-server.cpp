@@ -73,6 +73,10 @@ namespace {
   const long kClickHoldMs  = 60;
   const long kDragStepMs   = 16;
   const long kPoseSettleMs = 40;
+  // The longest a mouse call waits for the injected pointer to deliver
+  // what it was given (a held-back press, the steps queued behind it):
+  // a loop that has stopped drawing frames must not hold the call.
+  const long kPointerWaitMs = 2000;
   // Mean this far above the median means long frames are dragging it:
   // that is what a hitch looks like in a summary.
   const float kHitchRatio = 1.15f;
@@ -514,6 +518,29 @@ namespace {
     return textResult(r.dump(2));
   }
 
+  // Until the injected pointer has delivered everything asked of it. A
+  // press is held back until the pointer has been seen where it is for
+  // OkInjectedPointer::SETTLE_FRAMES frames, and what follows waits
+  // behind it, so the next step of a gesture -- the hold of a click, the
+  // report of where the pointer ended -- starts from what the
+  // application has actually been shown.
+  json awaitPointer() {
+    json answer = json::object();
+    for (long waited = 0; waited < kPointerWaitMs; waited += kDragStepMs) {
+      answer = onLoop([]() -> json {
+        OkInput *input = OkCore::getInput();
+        json     out;
+        out["pending"] = input != nullptr && input->injectedPointerPending();
+        return out;
+      });
+      if (loopFailed(answer) || !answer.value("pending", false)) {
+        return answer;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(kDragStepMs));
+    }
+    return answer;
+  }
+
   json mouseTool(const json &args) {
     // THE FRAME EVERYTHING IS IN.
     //
@@ -589,8 +616,8 @@ namespace {
         return loopError("mouse", step);
       }
     } else if (action == "click") {
-      // Down and up, a frame apart: an interface that never sees the
-      // button held does not see a click at all.
+      // Down and up, a few frames apart: an interface that never sees
+      // the button held does not see a click at all.
       step = onLoop([which, haveXY, x, y]() -> json {
         OkInput *input = OkCore::getInput();
         if (haveXY) {
@@ -599,6 +626,12 @@ namespace {
         input->injectPointerButton(which, true);
         return json::object();
       });
+      if (loopFailed(step)) {
+        return loopError("mouse", step);
+      }
+      // The press goes down a couple of frames after the move (see
+      // awaitPointer); the hold is counted from when it does.
+      step = awaitPointer();
       if (loopFailed(step)) {
         return loopError("mouse", step);
       }
@@ -622,6 +655,11 @@ namespace {
         input->injectPointerButton(which, true);
         return json::object();
       });
+      if (loopFailed(step)) {
+        return loopError("mouse", step);
+      }
+      // Pressed where it starts before it moves at all.
+      step = awaitPointer();
       if (loopFailed(step)) {
         return loopError("mouse", step);
       }
@@ -661,6 +699,10 @@ namespace {
       return errorResult("unknown mouse action: " + action);
     }
 
+    step = awaitPointer();
+    if (loopFailed(step)) {
+      return loopError("mouse", step);
+    }
     std::this_thread::sleep_for(std::chrono::milliseconds(kPoseSettleMs));
     json where = onLoop([toLogical]() -> json {
       double px = 0.0;
@@ -1203,7 +1245,11 @@ namespace {
         "`window.width` over the image's width first.) `move` takes "
         "either an absolute x,y or a relative dx,dy. `drag` moves with a "
         "button held, which is how a view is turned or a piece is aimed. "
-        "The wheel is in notches, positive away from the hand.";
+        "A press (`click`, `down`, the start of a `drag`) goes down a couple "
+        "of frames after the pointer arrives, as a hand's would, so an "
+        "interface that reads what is under it from the frames before sees "
+        "it there first. The wheel is in notches, positive away from the "
+        "hand.";
     mouse["inputSchema"] = {
         {"type", "object"},
         {"properties",
