@@ -268,6 +268,8 @@ When the port cannot be bound -- usually another instance of the app already hol
 MCP disabled: port 8765 is in use
 ```
 
+That wording is kept for a port something else is listening on. Any other failure (a port that is not a valid TCP port, one the system will not let the app bind) says `MCP disabled: could not listen on port 8765` instead, and on a platform where the two cannot be told apart, `MCP disabled: could not listen on port 8765 (in use?)`. The log line carries the same reason, and `OkMcpServer::startError()` returns it.
+
 It is on screen, not only in the log, because the agent that cannot connect never sees the log and the person sees only that it cannot. The server asks for `SO_REUSEADDR` and not `SO_REUSEPORT`, so a second app cannot quietly bind the same port and share its connections; a restarted app can still bind over its own connections left in `TIME_WAIT`.
 
 ```cpp
@@ -640,6 +642,7 @@ The server is compiled in by default and guarded by `OKINAWA_WITH_MCP` (xmake op
 | --- | --- |
 | `OkMcpServer(int port)` | Construct bound to a port. |
 | `bool start()` | Bind `127.0.0.1:port` on the calling thread, register the built-in and engine tools, and start serving on a thread of its own. `false` when the port cannot be bound; nothing is served then. |
+| `const std::string &startError()` | Why the last `start()` failed (`port N is in use`, or `could not listen on port N`); empty after one that worked. |
 | `void stop()` | Stop the server and join its thread. From then on the built-ins refuse to run, so nothing they do reaches the engine after it returns. Stop the loop first (`OkCore::exit` does) so requests waiting for a frame answer at once. |
 | `void frameDrawn()` | Note a drawn frame, for the frame rate `get_state` reports. |
 

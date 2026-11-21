@@ -79,11 +79,13 @@ bool OkCore::enableMcpServer(int port) {
   // only puts its requests on it.
   OkMcpServer *server = new OkMcpServer(port);
   if (!server->start()) {
-    delete server;
     // Said on screen as well as in the log: the agent that cannot connect
-    // never sees the log, and the person sees only that it cannot.
-    OkMcpNotice::show("MCP disabled: port " + std::to_string(port) +
-                      " is in use");
+    // never sees the log, and the person sees only that it cannot. "port N
+    // is in use" only when that is what happened; any other failure says
+    // it could not listen there.
+    std::string why = server->startError();
+    delete server;
+    OkMcpNotice::show("MCP disabled: " + why);
     return false;
   }
   _mcpServer = server;

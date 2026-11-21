@@ -1,6 +1,8 @@
 #ifndef OK_MCP_SERVER_HPP
 #define OK_MCP_SERVER_HPP
 
+#include <string>
+
 /**
  * @brief In-engine MCP (Model Context Protocol) server.
  *
@@ -34,6 +36,11 @@ public:
   // and engine tools, and starts serving on a thread of its own. False
   // when the port cannot be bound; nothing is served then.
   bool start();
+  // Why the last start() failed, as the on-screen notice says it: "port N
+  // is in use" when something else listens on it, "could not listen on
+  // port N" for any other reason (or "could not listen on port N (in
+  // use?)" where the platform cannot tell). "" after a start that worked.
+  const std::string &startError() const;
   // Stop serving and join the server thread. From then on the built-ins
   // refuse to run, so nothing they do reaches the engine after this
   // returns. A request waiting for a frame is not cancelled here: stop the

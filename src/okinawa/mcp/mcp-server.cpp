@@ -33,9 +33,11 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <climits>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <functional>
 #include <memory>
@@ -45,6 +47,13 @@
 
 #ifdef __APPLE__
 #include <mach/mach.h>
+#endif
+#ifndef _WIN32
+// The probe that tells a port in use from one that cannot be bound.
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #endif
 
 using nlohmann::json;
@@ -1524,6 +1533,42 @@ namespace {
     OkMcp::registerEngineTools();
   }
 
+  /**
+   * @brief Why a port could not be bound, in the notice's words.
+   *
+   * httplib only says that the bind failed, and errno is long gone by
+   * then, so the port is probed again here with the same options: a bind
+   * refused with EADDRINUSE means something listens on it, which is the
+   * usual reason (another instance of the app) and the one worth naming.
+   */
+  std::string bindFailure(int port) {
+    std::string where = "port " + std::to_string(port);
+#ifdef _WIN32
+    return "could not listen on " + where + " (in use?)";
+#else
+    const int kMaxPort = 65535;
+    if (port < 1 || port > kMaxPort) {
+      return "could not listen on " + where;  // no such TCP port
+    }
+    int probe = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (probe < 0) {
+      return "could not listen on " + where;
+    }
+    int reuse = 1;
+    ::setsockopt(probe, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+    sockaddr_in address;
+    std::memset(&address, 0, sizeof(address));
+    address.sin_family      = AF_INET;
+    address.sin_port        = htons(static_cast<uint16_t>(port));
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int bound =
+        ::bind(probe, reinterpret_cast<sockaddr *>(&address), sizeof(address));
+    bool inUse = bound != 0 && errno == EADDRINUSE;
+    ::close(probe);
+    return inUse ? where + " is in use" : "could not listen on " + where;
+#endif
+  }
+
   // SO_REUSEADDR only. httplib's default is SO_REUSEPORT where it exists,
   // and with that a second app binds the same port without complaint and
   // the two share its connections: the very silent failure start() is
@@ -1547,6 +1592,8 @@ struct OkMcpServer::Impl {
   bool started;
   // When the last frame was drained, for the measured frame rate.
   double lastFrameTime;
+  // Why the last start failed; see startError().
+  std::string startError;
 };
 
 // ---------------------------------------------------------------------------
@@ -1667,11 +1714,13 @@ bool OkMcpServer::start() {
   // known before this returns instead of being logged later from the
   // server thread while the app carries on as if it were reachable.
   if (!_impl->server.bind_to_port("127.0.0.1", _impl->port)) {
-    OkLogger::error("MCP", "Cannot bind the MCP server to 127.0.0.1:" +
-                               std::to_string(_impl->port) +
-                               " (is another app using it?)");
+    _impl->startError = bindFailure(_impl->port);
+    OkLogger::error("MCP", "Cannot start the MCP server on 127.0.0.1:" +
+                               std::to_string(_impl->port) + ": " +
+                               _impl->startError);
     return false;
   }
+  _impl->startError.clear();
   registerBuiltins();
   _impl->started = true;
   servingServers++;
@@ -1683,6 +1732,10 @@ bool OkMcpServer::start() {
   // whichever release is resolved.
   _impl->server.wait_until_ready();
   return true;
+}
+
+const std::string &OkMcpServer::startError() const {
+  return _impl->startError;
 }
 
 void OkMcpServer::stop() {

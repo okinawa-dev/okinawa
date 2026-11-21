@@ -57,9 +57,22 @@ TEST_CASE("A server reports a port it cannot bind", "[mcp-server]") {
   }
   OkMcpServer second(TEST_PORT);
   REQUIRE_FALSE(second.start());
+  // The reason is told apart: another server holds this port.
+  REQUIRE(second.startError() ==
+          "port " + std::to_string(TEST_PORT) + " is in use");
+  REQUIRE(first.startError().empty());
   // The failed start leaves the running one serving.
   REQUIRE(OkMcp::hasTool("view_frame"));
   first.stop();
+}
+
+TEST_CASE("A port that cannot be listened on is not called in use",
+          "[mcp-server]") {
+  RegistryGuard guard;
+  // No such TCP port: nothing holds it, it just cannot be listened on.
+  OkMcpServer server(70000);
+  REQUIRE_FALSE(server.start());
+  REQUIRE(server.startError() == "could not listen on port 70000");
 }
 
 TEST_CASE("Starting registers the built-in and engine tools", "[mcp-server]") {
