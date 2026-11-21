@@ -246,6 +246,10 @@ namespace {
    * -- never runs, and says so. What fn throws becomes an {"error"} answer
    * on the loop side, so it never travels back up to the request thread as
    * an exception.
+   *
+   * Callers test the answer with loopFailed(): any object carrying an
+   * "error" -- the ones above or one fn returned itself -- is reported to
+   * the agent as an isError result.
    */
   json onLoop(const std::function<json()> &fn) {
     std::shared_ptr<json> result(new json());
@@ -710,8 +714,16 @@ namespace {
     std::this_thread::sleep_for(std::chrono::milliseconds(
         static_cast<long>(durationMs) + kPoseSettleMs));
     json pose = onLoop([]() -> json { return cameraPoseJson(); });
-    if (loopFailed(pose) && pose.size() == 1) {
-      return loopError(tool, pose);
+    // A pose that only says there is no camera is still a success: the keys
+    // were held. Only a call the loop never ran, or one that threw, fails.
+    if (loopFailed(pose)) {
+      std::string why = pose["error"].is_string()
+                            ? pose["error"].get<std::string>()
+                            : std::string();
+      if (why.compare(0, 11, "did not run") == 0 ||
+          why.compare(0, 24, "exception on loop thread") == 0) {
+        return loopError(tool, pose);
+      }
     }
     return textResult("held keys for " +
                       std::to_string(static_cast<long>(durationMs)) + "ms\n" +
