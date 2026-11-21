@@ -8,11 +8,26 @@
 #include <string>
 
 namespace {
-  // Every named target alive, by name. Targets are created and destroyed
-  // on the loop thread, like everything that owns GL names, so no lock.
+  /**
+   * @brief Every named target alive, by name. Targets are created and
+   *        destroyed on the loop thread, like everything that owns GL
+   *        names, so no lock.
+   *
+   *        Allocated once and never freed, like the logger's recent ring:
+   *        a named target can be a static or a global of the application,
+   *        and its destructor unregisters it during exit. Statics are
+   *        destroyed in reverse order of construction, and a function-local
+   *        one is constructed at its first call, so a plain
+   *        `static std::map targets;` first reached by a setName made after
+   *        that target was built would be destroyed before it, and the
+   *        target's destructor would then erase from a destroyed map. Never
+   *        freeing it keeps it valid until the very end; the operating
+   *        system takes the memory back with the process.
+   */
   std::map<std::string, OkRenderTarget *> &registry() {
-    static std::map<std::string, OkRenderTarget *> targets;
-    return targets;
+    static std::map<std::string, OkRenderTarget *> *targets =
+        new std::map<std::string, OkRenderTarget *>();
+    return *targets;
   }
 }  // namespace
 
