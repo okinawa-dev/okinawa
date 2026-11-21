@@ -74,10 +74,9 @@ bool OkCore::enableMcpServer(int port) {
     OkLogger::warning("MCP", "MCP server already enabled");
     return true;
   }
-  // This runs on the thread that will draw the frames, before the first
-  // one: naming it now lets loop work asked for from here run inline
-  // instead of waiting for a drain that this same thread would have to do.
-  OkMcp::setLoopThread();
+  // The loop itself is the engine's, active since OkCore::initialize and
+  // drained every frame whether or not a server ever starts: the server
+  // only puts its requests on it.
   OkMcpServer *server = new OkMcpServer(port);
   if (!server->start()) {
     delete server;
@@ -108,6 +107,17 @@ bool OkCore::enableMcpServer(int port) {
  */
 bool OkCore::initialize() {
   OkLogger::info("Core", "Initializing engine...");
+
+  // The loop queue belongs to the engine, not to the MCP server: jobs and
+  // tool handlers on other threads hand it the work that needs the GL
+  // context, and the loop drains it every frame, in every build. Active
+  // from here and named after this thread, the one that will draw the
+  // frames, so work asked for from it runs inline and work from any other
+  // thread waits for a frame instead of running where there is no context.
+  // Activated first, because activating a loop that had stopped (an
+  // engine that exited) forgets its thread.
+  OkMcp::setLoopActive(true);
+  OkMcp::setLoopThread();
 
   // Initialize asset management system first
   if (!OkAssets::initialize()) {
@@ -840,13 +850,16 @@ void OkCore::loop(const OkCoreCallback &stepCallback,
       }
 
 #ifdef OKINAWA_WITH_MCP
-      // Run any queued MCP tool commands on this (GL) thread, after the frame
-      // is rendered and before the buffers are swapped, so a capture reads the
-      // freshly drawn back buffer.
+      // The server's own bookkeeping (its measured frame rate).
       if (_mcpServer != nullptr) {
-        _mcpServer->drainCommands();
+        _mcpServer->frameDrawn();
       }
 #endif
+      // Run the work other threads queued for the loop (jobs, MCP tool
+      // calls) on this (GL) thread, after the frame is rendered and before
+      // the buffers are swapped, so a capture reads the freshly drawn back
+      // buffer. Every build, with or without a server.
+      OkMcp::drainLoop();
 
       glfwSwapBuffers(_window);
       glfwPollEvents();

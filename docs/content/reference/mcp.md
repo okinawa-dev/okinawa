@@ -438,8 +438,12 @@ runs**, and `runOnLoop` answers `false`; **a call that started is
 waited for to the end**, and what it throws is rethrown to the caller.
 So `false` always means the work did nothing, and it is safe to retry.
 It also answers `false` once the loop has stopped, as the application
-shuts down. Called on the loop thread itself, or before any loop
-exists (a test), it runs the work inline.
+shuts down. The loop is the engine's, not the server's:
+`OkCore::initialize` activates it and every frame drains it, in every
+build and whether or not the MCP server runs, so a job's `runOnLoop`
+always waits for the main thread. Called on the loop thread itself it
+runs the work inline, and so does a call made before the engine has
+started at all -- only a test, with no loop to wait for.
 
 ```cpp
 OkMcpResult waitForExportTool(const OkMcpArgs &args) {   // REQUEST
@@ -614,7 +618,7 @@ The server is compiled in by default and guarded by `OKINAWA_WITH_MCP` (xmake op
 | --- | --- |
 | `OkMcpServer(int port)` | Construct bound to a port. |
 | `bool start()` | Bind `127.0.0.1:port` on the calling thread, register the built-in and engine tools, and start serving on a thread of its own. `false` when the port cannot be bound; nothing is served then. |
-| `void stop()` | Stop the server and join its thread. Calls still waiting for the loop are cancelled, so nothing reaches the engine after it returns. |
-| `void drainCommands()` | Run queued tool commands on the engine loop thread. |
+| `void stop()` | Stop the server and join its thread. From then on the built-ins refuse to run, so nothing they do reaches the engine after it returns. Stop the loop first (`OkCore::exit` does) so requests waiting for a frame answer at once. |
+| `void frameDrawn()` | Note a drawn frame, for the frame rate `get_state` reports. |
 
-`drainCommands()` must be called once per frame from the engine loop thread (the one holding the OpenGL context), after the scene is rendered and before the buffers are swapped. `OkCore::loop` does this for you when the server is enabled.
+The loop queue tool calls go through is not the server's: `OkCore` activates it in `initialize`, runs `OkMcp::drainLoop()` once per frame on the thread holding the OpenGL context (after the scene is rendered, before the buffers are swapped) and stops it in `exit`. `OkCore::loop` also calls `frameDrawn()` each frame when the server is enabled.

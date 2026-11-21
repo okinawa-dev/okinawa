@@ -17,8 +17,9 @@
  *
  * Threading: the HTTP server runs on its own thread; tool calls that touch
  * OpenGL are marshalled onto the engine loop thread through the registry's
- * loop queue, drained by drainCommands(), which must be called once per
- * frame from OkCore::loop.
+ * loop queue (OkMcp::runOnLoop). The queue is the engine's: OkCore
+ * activates it in initialize, drains it every frame and stops it in exit;
+ * the server never turns it on or off.
  */
 class OkMcpServer {
 public:
@@ -33,15 +34,17 @@ public:
   // and engine tools, and starts serving on a thread of its own. False
   // when the port cannot be bound; nothing is served then.
   bool start();
-  // Stop serving and join the server thread. Calls still waiting for the
-  // loop are cancelled and the built-ins refuse to run, so nothing reaches
-  // the engine after this returns. Does nothing if start never succeeded.
+  // Stop serving and join the server thread. From then on the built-ins
+  // refuse to run, so nothing they do reaches the engine after this
+  // returns. A request waiting for a frame is not cancelled here: stop the
+  // loop first (OkCore::exit does) and it answers at once; otherwise it
+  // waits out its own timeout before the join can finish. Does nothing if
+  // start never succeeded.
   void stop();
 
-  // Run any queued tool calls on the calling thread. MUST be called from
-  // the engine loop thread (the one holding the OpenGL context), once per
-  // frame, after the scene is rendered and before the buffers are swapped.
-  void drainCommands();
+  // Notes that a frame was drawn, for the measured frame rate get_state
+  // reports. Called from the engine loop thread once per frame.
+  void frameDrawn();
 
 private:
   struct Impl;

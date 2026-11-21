@@ -148,11 +148,12 @@ TEST_CASE("A stopped server's built-ins run nothing", "[mcp-server]") {
     SKIP("port " << (TEST_PORT + 1) << " is used by something else here");
   }
   server.stop();
-  // The loop has stopped and this is not its thread: the registry refuses
-  // the work instead of running it here, with no engine behind it.
+  // The loop is the engine's and was never touched (it is never activated
+  // here, so loop work would run inline on this thread): the built-in
+  // refuses on its own instead of running here, with no engine behind it.
   std::string out = OkMcp::call("console", "");
   REQUIRE(has(out, "\"isError\":true"));
-  REQUIRE(has(out, "console: did not run"));
+  REQUIRE(has(out, "console: did not run: the MCP server has stopped"));
 }
 
 namespace {

@@ -1,3 +1,4 @@
+#include "okinawa/mcp/mcp-tools.hpp"
 #include "okinawa/utils/jobs.hpp"
 #include "okinawa/utils/logger.hpp"
 #include <atomic>
@@ -5,6 +6,7 @@
 #include <chrono>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 
@@ -278,4 +280,51 @@ TEST_CASE("What a throwing work captured is released before its failure "
   REQUIRE(OkJobs::get(id, info));
   REQUIRE(info.status == "failed");
   REQUIRE(info.error == "broken");
+}
+
+namespace {
+  // Where a job's loop work ran, written by that work.
+  std::mutex       loopWorkMutex;
+  std::thread::id  loopWorkThread;
+  std::atomic<int> loopWorkAnswer(-1);
+
+  void asksTheLoop(OkJob & /*job*/) {
+    bool ran = OkMcp::runOnLoop(
+        [] {
+          std::scoped_lock lock(loopWorkMutex);
+          loopWorkThread = std::this_thread::get_id();
+        },
+        2.0);
+    loopWorkAnswer = ran ? 1 : 0;
+  }
+}  // namespace
+
+TEST_CASE("A job's loop work runs on the thread that drains the loop",
+          "[jobs]") {
+  JobsGuard guard;
+  // What OkCore::initialize does on the main thread: the loop is active
+  // and this is its thread, whether or not an MCP server ever starts.
+  OkMcp::resetLoop();
+  OkMcp::setLoopActive(true);
+  OkMcp::setLoopThread();
+  {
+    std::scoped_lock lock(loopWorkMutex);
+    loopWorkThread = std::thread::id();
+  }
+  loopWorkAnswer = -1;
+  int id         = OkJobs::start("asks-the-loop", asksTheLoop);
+  REQUIRE(id > 0);
+  // The frames this thread draws, until the job has its answer.
+  std::chrono::steady_clock::time_point limit =
+      std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (loopWorkAnswer < 0 && std::chrono::steady_clock::now() < limit) {
+    OkMcp::drainLoop();
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  bool ended = OkJobs::wait(id, 2.0);
+  OkMcp::resetLoop();
+  REQUIRE(ended);
+  REQUIRE(loopWorkAnswer == 1);
+  std::scoped_lock lock(loopWorkMutex);
+  REQUIRE(loopWorkThread == std::this_thread::get_id());
 }

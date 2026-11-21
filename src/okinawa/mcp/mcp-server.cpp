@@ -32,6 +32,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <climits>
 #include <cmath>
@@ -80,10 +81,17 @@ namespace {
   const char *const kServerName      = "okinawa";
   const char *const kServerVersion   = "0.1.0";
 
-  // Measured frame rate, written by drainCommands and read by get_state,
+  // Measured frame rate, written by frameDrawn and read by get_state,
   // both on the loop thread. Here rather than in the server because the
   // tools are plain functions in the registry, not members.
   double measuredFps = 0.0;
+
+  // How many servers are serving: started and not stopped. The built-ins
+  // reach the engine only while one is, so a built-in called after its
+  // server stopped (or registered by a server that went away) refuses
+  // rather than running with nothing behind it. Atomic: requests read it
+  // on their own threads.
+  std::atomic<int> servingServers(0);
 
   double radToDeg(double r) {
     return r * kHalfTurnDeg / kPi;
@@ -242,17 +250,22 @@ namespace {
    *
    * Every built-in runs on the request thread, because it waits or sleeps
    * between loop calls of its own, and reaches the loop only through
-   * here. A call that did not start -- it timed out, or the loop has
-   * stopped and the registry refuses work from any thread but the loop's
-   * -- never runs, and says so. What fn throws becomes an {"error"} answer
-   * on the loop side, so it never travels back up to the request thread as
-   * an exception.
+   * here. A call that did not start -- no server is serving any more, it
+   * timed out, or the loop has stopped and the registry refuses work from
+   * any thread but the loop's -- never runs, and says so. What fn throws
+   * becomes an {"error"} answer on the loop side, so it never travels back up
+   * to the request thread as an exception.
    *
    * Callers test the answer with loopFailed(): any object carrying an
    * "error" -- the ones above or one fn returned itself -- is reported to
    * the agent as an isError result.
    */
   json onLoop(const std::function<json()> &fn) {
+    if (servingServers.load() <= 0) {
+      json r;
+      r["error"] = "did not run: the MCP server has stopped";
+      return r;
+    }
     std::shared_ptr<json> result = std::make_shared<json>();
     // The analyzer loses track of the copy of fn the closure owns inside
     // libc++'s std::function and reports it as leaked; it is not.
@@ -1549,8 +1562,7 @@ struct OkMcpServer::Impl {
   int             port;
   httplib::Server server;
   std::thread     thread;
-  // Whether start() succeeded and stop() has not run since: only a server
-  // that is serving may turn the loop off.
+  // Whether start() succeeded and stop() has not run since.
   bool started;
   // When the last frame was drained, for the measured frame rate.
   double lastFrameTime;
@@ -1680,9 +1692,9 @@ bool OkMcpServer::start() {
     return false;
   }
   registerBuiltins();
-  OkMcp::setLoopActive(true);
   _impl->started = true;
-  _impl->thread  = std::thread([this] { _impl->server.listen_after_bind(); });
+  servingServers++;
+  _impl->thread = std::thread([this] { _impl->server.listen_after_bind(); });
   // Returns once the server thread accepts, or has given up. Older
   // httplib releases ignore a stop() that comes before the accept loop
   // starts, and the join in stop() would then wait for ever; this one
@@ -1697,19 +1709,19 @@ void OkMcpServer::stop() {
     return;
   }
   _impl->started = false;
-  // The loop first: stopping it cancels every call still waiting for a
-  // frame, so the requests holding them answer at once instead of each
-  // waiting out its timeout before the join below can finish, and the
-  // registry refuses any loop work asked for afterwards from a request
-  // thread rather than running it there.
-  OkMcp::setLoopActive(false);
+  // The built-ins first: from here on they refuse to reach the loop. The
+  // loop itself is the engine's and is left as it is; OkCore::exit stops
+  // it before deleting the server, so the requests waiting for a frame
+  // answer at once instead of each waiting out its timeout before the
+  // join below can finish.
+  servingServers--;
   _impl->server.stop();
   if (_impl->thread.joinable()) {
     _impl->thread.join();
   }
 }
 
-void OkMcpServer::drainCommands() {
+void OkMcpServer::frameDrawn() {
   // Track a simple measured frame rate (this runs once per rendered frame).
   double now = glfwGetTime();
   if (_impl->lastFrameTime > 0.0) {
@@ -1720,8 +1732,6 @@ void OkMcpServer::drainCommands() {
     }
   }
   _impl->lastFrameTime = now;
-
-  OkMcp::drainLoop();
 }
 
 #endif  // OKINAWA_WITH_MCP

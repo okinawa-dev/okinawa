@@ -146,8 +146,9 @@ public:
 
   // Runs work on the loop thread and waits for it.
   //
-  // The loop is in one of three states. Never activated (no server, or a
-  // test): the work runs inline on the calling thread. Active: it runs
+  // The loop is in one of three states. Never activated (before
+  // OkCore::initialize, which activates it, or a test): the work runs
+  // inline on the calling thread. Active: it runs
   // inline when already on the loop thread, otherwise it is queued for the
   // next drainLoop. Stopped (turned off): it runs
   // inline on the loop thread, and from any other thread it is refused at
@@ -161,7 +162,8 @@ public:
   // would be inline.
   static bool runOnLoop(const std::function<void()> &work,
                         double timeoutSeconds = LOOP_WAIT_SECONDS);
-  // The engine loop calls this once a frame, before the swap.
+  // The engine loop calls this once a frame, before the swap, in every
+  // build and whether or not an MCP server is running.
   static void drainLoop();
   // Turning the loop on makes it active; a loop that had stopped forgets
   // its thread then, while one never activated keeps a thread named by
@@ -176,7 +178,7 @@ public:
   static void resetLoop();
   // Names the calling thread as the loop thread, so runOnLoop from it runs
   // inline even before its first drainLoop. Call from the thread that will
-  // drain, before the first frame (OkCore does when the server is enabled).
+  // drain, before the first frame (OkCore::initialize does).
   // Each drainLoop while the loop is active names its thread again.
   static void          setLoopThread();
   static unsigned long frameCount();
