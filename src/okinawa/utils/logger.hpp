@@ -52,8 +52,8 @@ public:
   static void                    clearRecent();
 
 private:
-  static std::unordered_map<std::string, bool> logTypeFilters;
-  static bool                                  defaultLogTypeEnabled;
+  static std::unordered_map<std::string, bool> &logTypeFilters();
+  static bool                                   defaultLogTypeEnabled;
 };
 
 // Convenience functions for easier use

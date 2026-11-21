@@ -427,6 +427,13 @@ TEST_CASE("OkAsyncLoader survives a job that throws", "[async]") {
 // leaves the loader running deliberately, so if the reaper in
 // async_loader.cpp goes missing, every test above still passes and the
 // process still dies on the way out.
+//
+// The same exit status guards the logger: the reaper logs "Stopped" from
+// its destructor, after other statics are gone, so the logger's state is
+// allocated once and never destroyed (see logger.cpp). A regression only
+// shows when this case is the last loader case to run and the type
+// filters were filled before, about one random order in a dozen: the
+// order of static destruction cannot be forced from inside one binary.
 TEST_CASE("OkAsyncLoader left running does not abort the exit", "[async]") {
   // Whatever an earlier case left: the cases run in a random order, and
   // one of them leaves the loader running on purpose.

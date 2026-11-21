@@ -11,12 +11,6 @@
 
 // Initialize static members
 /**
- * @brief Static map to hold log type filters.
- *        If a type is not in the map, it defaults to the global default state.
- */
-std::unordered_map<std::string, bool> OkLogger::logTypeFilters;
-
-/**
  * @brief Default state for log type filtering.
  *        If true, all log types are enabled by default.
  *        If false, no log types are enabled by default.
@@ -88,11 +82,46 @@ namespace {
     std::deque<OkLogEntry> lines;
   };
 
+  /**
+   * @brief The ring, allocated once and intentionally never destroyed.
+   *
+   *        Other statics log from their destructors while the process
+   *        exits: OkAsyncLoader's WorkerReaper says "Stopped", and the
+   *        threads it and the jobs registry join may log on their way
+   *        out. Statics are destroyed in reverse order of construction,
+   *        and a function-local one is constructed at its first call, so
+   *        a plain `static RecentRing ring;` built by the first log line
+   *        would go before the reaper built at startup, and the reaper's
+   *        line would lock a destroyed mutex and push into a destroyed
+   *        deque. Never freeing it keeps it valid until the very end; the
+   *        operating system takes the memory back with the process.
+   */
   RecentRing &recentRing() {
-    static RecentRing ring;
-    return ring;
+    static RecentRing *ring = new RecentRing();
+    return *ring;
   }
 }  // namespace
+
+/**
+ * @brief The log type filters; a type not in the map takes the global
+ *        default state.
+ *
+ *        Allocated once and intentionally never destroyed, for the same
+ *        reason as the recent ring: every log line looks its type up
+ *        here, including the ones written by other statics' destructors
+ *        during exit. As a plain static member it was destroyed before
+ *        OkAsyncLoader's WorkerReaper (this unit is initialised after
+ *        async_loader.cpp), and the reaper's "Stopped" line then searched
+ *        a destroyed map: a segfault after every test had passed,
+ *        whenever the case that leaves the loader running ran last among
+ *        the loader's cases.
+ * @return The filters.
+ */
+std::unordered_map<std::string, bool> &OkLogger::logTypeFilters() {
+  static std::unordered_map<std::string, bool> *filters =
+      new std::unordered_map<std::string, bool>();
+  return *filters;
+}
 
 /**
  * @brief Log a message with a specific log level and type filtering.
@@ -189,7 +218,7 @@ void OkLogger::error(const std::string &message) {
  * @param type The component type to enable.
  */
 void OkLogger::enableLogType(const std::string &type) {
-  logTypeFilters[type] = true;
+  logTypeFilters()[type] = true;
 }
 
 /**
@@ -197,7 +226,7 @@ void OkLogger::enableLogType(const std::string &type) {
  * @param type The component type to disable.
  */
 void OkLogger::disableLogType(const std::string &type) {
-  logTypeFilters[type] = false;
+  logTypeFilters()[type] = false;
 }
 
 /**
@@ -206,8 +235,9 @@ void OkLogger::disableLogType(const std::string &type) {
  * @return true if logging is enabled for this type, false otherwise.
  */
 bool OkLogger::isLogTypeEnabled(const std::string &type) {
-  auto it = logTypeFilters.find(type);
-  if (it != logTypeFilters.end()) {
+  std::unordered_map<std::string, bool> &filters           = logTypeFilters();
+  std::unordered_map<std::string, bool>::const_iterator it = filters.find(type);
+  if (it != filters.end()) {
     return it->second;
   }
 
@@ -220,7 +250,7 @@ bool OkLogger::isLogTypeEnabled(const std::string &type) {
  */
 void OkLogger::enableAllLogTypes() {
   defaultLogTypeEnabled = true;
-  logTypeFilters.clear();
+  logTypeFilters().clear();
 }
 
 /**
@@ -228,7 +258,7 @@ void OkLogger::enableAllLogTypes() {
  */
 void OkLogger::disableAllLogTypes() {
   defaultLogTypeEnabled = false;
-  logTypeFilters.clear();
+  logTypeFilters().clear();
 }
 
 /**
