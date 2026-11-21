@@ -429,7 +429,8 @@ bool OkCore::initializeOpenGL(int width, int height) {
   glfwInitHint(GLFW_COCOA_CHDIR_RESOURCES, GLFW_FALSE);
   glfwInit();
   glfwWindowHint(GLFW_SAMPLES, 4);
-  glfwWindowHint(GLFW_RESIZABLE, GL_FALSE);
+  glfwWindowHint(GLFW_RESIZABLE,
+                 OkConfig::getBool("window.resizable") ? GL_TRUE : GL_FALSE);
   glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
   glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 1);
   glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
@@ -483,13 +484,26 @@ bool OkCore::initializeOpenGL(int width, int height) {
 }
 
 /**
- * @brief Keep the OpenGL viewport in sync with the framebuffer size.
+ * @brief Keep the OpenGL viewport, and every camera's aspect ratio, in
+ *        sync with the framebuffer size.
+ *
+ *        Everything else that depends on the size (the post-process
+ *        target, the GUI scale, MCP captures and pointer mapping) reads
+ *        the live framebuffer size each time, so only the cameras, which
+ *        keep their aspect inside the projection, need telling.
  * @param width  New framebuffer width in pixels.
  * @param height New framebuffer height in pixels.
  */
 void OkCore::framebufferSizeCallback(GLFWwindow * /*window*/, int width,
                                      int height) {
   glViewport(0, 0, width, height);
+  if (width <= 0 || height <= 0) {
+    return;  // minimised: there is no shape to fit
+  }
+  float aspect = static_cast<float>(width) / static_cast<float>(height);
+  for (size_t i = 0; i < _cameras.size(); i++) {
+    _cameras[i]->setAspectRatio(aspect);
+  }
 }
 
 /**
@@ -1070,6 +1084,19 @@ void OkCore::clearCameras() {
  */
 void OkCore::addCamera(OkCamera *camera) {
   _cameras.push_back(camera);
+  // A resizable window may already have changed shape since the size
+  // the application built the camera for. A fixed one has not, and a
+  // game's cameras are left exactly as it made them.
+  if (camera != nullptr && _window != nullptr &&
+      OkConfig::getBool("window.resizable")) {
+    int width  = 0;
+    int height = 0;
+    glfwGetFramebufferSize(_window, &width, &height);
+    if (width > 0 && height > 0) {
+      camera->setAspectRatio(static_cast<float>(width) /
+                             static_cast<float>(height));
+    }
+  }
 }
 
 /**

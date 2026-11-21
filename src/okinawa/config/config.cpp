@@ -42,6 +42,9 @@ void OkConfig::setDefaults() {
   intValues["window.width"]    = 800;
   intValues["window.height"]   = 600;
   stringValues["window.title"] = "okinawa";
+  // Games keep a fixed window; tools (editors) turn this on, and the
+  // cameras then follow the window's shape as it is resized.
+  boolValues["window.resizable"] = false;
 
   // Performance settings
   intValues["fps"] = 60;

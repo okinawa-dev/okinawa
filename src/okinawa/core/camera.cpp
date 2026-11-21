@@ -87,6 +87,22 @@ void OkCamera::setOrthographic(float worldHeight, float nearPlane,
 }
 
 /**
+ * @brief Rebuild the projection for a surface of a new shape.
+ */
+void OkCamera::setAspectRatio(float aspect) {
+  // `!(aspect > 0)` also turns NaN away, which compares false to all.
+  if (!(aspect > 0.0f) || std::isinf(aspect)) {
+    return;
+  }
+  aspectRatio = aspect;
+  if (orthographic) {
+    setOrthographic(orthoHeight, near, far);
+  } else {
+    setPerspective(fov, near, far);
+  }
+}
+
+/**
  * @brief Update the view matrix based on the camera's position and direction.
  *        This method recalculates the view matrix using the current position,
  *        front vector, and up vector.

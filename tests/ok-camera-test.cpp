@@ -137,3 +137,37 @@ TEST_CASE("OkCamera projection and unprojection agree", "[camera]") {
 
   delete camera;
 }
+
+TEST_CASE("A camera's aspect ratio can follow its surface", "[camera]") {
+  OkCamera cam("aspect", WIDTH, HEIGHT);
+  cam.setOrthographic(10.0f, 0.1f, 100.0f);
+  cam.setAspectRatio(2.0f);
+  REQUIRE(cam.getAspectRatio() == 2.0f);
+  REQUIRE(cam.isOrthographic());  // the projection kind is kept
+  REQUIRE(cam.getOrthoHeight() == 10.0f);
+  const float *p = cam.getProjectionPtr();
+  // setOrthographic takes the full height, so the box is 10 tall and,
+  // at aspect 2, 20 wide; glm::ortho puts 2 / (right - left) at [0].
+  REQUIRE_THAT(p[0], WithinAbs(2.0f / 20.0f, 1e-6));
+  REQUIRE_THAT(p[5], WithinAbs(2.0f / 10.0f, 1e-6));
+
+  SECTION("Perspective cameras keep their field of view") {
+    OkCamera persp("p", WIDTH, HEIGHT);
+    persp.setPerspective(60.0f, 0.1f, 100.0f);
+    persp.setAspectRatio(1.0f);
+    REQUIRE_FALSE(persp.isOrthographic());
+    REQUIRE(persp.getAspectRatio() == 1.0f);
+    const float *q = persp.getProjectionPtr();
+    // [5] is 1 / tan(fov / 2) whatever the aspect; [0] is that over it.
+    float focal = 1.0f / std::tan(60.0f * 3.14159265f / 180.0f / 2.0f);
+    REQUIRE_THAT(q[5], WithinAbs(focal, 1e-5));
+    REQUIRE_THAT(q[0], WithinAbs(focal, 1e-5));
+  }
+
+  SECTION("A surface with no shape is ignored") {
+    cam.setAspectRatio(0.0f);
+    cam.setAspectRatio(-1.0f);
+    cam.setAspectRatio(std::nanf(""));
+    REQUIRE(cam.getAspectRatio() == 2.0f);
+  }
+}

@@ -52,6 +52,21 @@ public:
     return orthoHeight;
   }
 
+  /**
+   * @brief The surface changed shape: rebuild the projection for it.
+   *
+   *        Keeps whether the camera is perspective or orthographic, and
+   *        its field of view or box height, so a window resize changes
+   *        only how much world fits across. A ratio that is not a
+   *        positive number (a minimised window) is ignored.
+   */
+  void setAspectRatio(float aspect);
+
+  /** @brief Width over height of the surface the camera projects for. */
+  float getAspectRatio() const {
+    return aspectRatio;
+  }
+
   // Reposition this camera for the frame given the entity it observes (may be
   // null). Base camera does not track anything; subclasses (third-person,
   // top-down, fixed, ...) override.
