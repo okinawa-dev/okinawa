@@ -50,6 +50,11 @@ public:
     int bands;
     /// Draw the outline.
     bool outline;
+    /// Outline the edges inside the silhouette too: a fold of one object
+    /// (depthEdge) and where two objects meet. Off draws the silhouette
+    /// alone, so a thin limb in front of the body is not swallowed by
+    /// its own line.
+    bool interiorEdges;
     /// Outline in the palette's darkest colour when there is a palette.
     bool outlineFromPalette;
     /// Keep that darkest colour for the outline alone: the fill snaps to

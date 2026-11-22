@@ -85,6 +85,7 @@ OkPixelPass::Settings::Settings() {
   ambient            = DEFAULT_AMBIENT;
   bands              = DEFAULT_BANDS;
   outline            = true;
+  interiorEdges      = true;
   outlineFromPalette = true;
   reserveOutline     = false;
   thinKeepsColor     = false;
@@ -394,6 +395,7 @@ bool OkPixelPass::render(OkRenderTarget &target, const float *viewMatrix,
            std::min(std::max(settings.ambient, 0.0f), 1.0f));
   setInt(resolveProgram, "bands", std::max(settings.bands, 1));
   setInt(resolveProgram, "outlineOn", settings.outline ? 1 : 0);
+  setInt(resolveProgram, "interiorEdges", settings.interiorEdges ? 1 : 0);
   setVec3(resolveProgram, "outlineColor", outlineColorFor(settings));
   setFloat(resolveProgram, "depthEdge", settings.depthEdge);
   int                paletteSize = settings.palette.getSize();

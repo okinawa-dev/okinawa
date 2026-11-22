@@ -17,6 +17,7 @@ uniform float ambient;       // how bright the darkest band is, 0..1
 uniform int   bands;         // how many steps the light is cut into
 
 uniform int   outlineOn;
+uniform int   interiorEdges;  // 0: the silhouette alone is outlined
 uniform vec3  outlineColor;
 uniform float depthEdge;     // a step in depth beyond this is an edge
 uniform int   outlineIndex;  // palette colour kept for the outline, -1 none
@@ -41,6 +42,9 @@ bool coveredAt(ivec2 p, ivec2 size) {
 bool edgeAgainst(ivec2 q, ivec2 size, float id, float depth) {
   if (!coveredAt(q, size)) {
     return true;  // the silhouette
+  }
+  if (interiorEdges == 0) {
+    return false;  // folds and objects meeting are not drawn
   }
   float qid   = texelFetch(normalIdTex, q, 0).a;
   float qdepth = texelFetch(depthTex, q, 0).r;

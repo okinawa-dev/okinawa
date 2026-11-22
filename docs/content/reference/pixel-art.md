@@ -71,6 +71,7 @@ preview.
 | `ambient` | 0.35 | How bright the darkest band is. |
 | `bands` | 3 | Steps the light is cut into; 1 is flat. |
 | `outline` | on | The 1 px outline. |
+| `interiorEdges` | on | Outline folds and objects meeting too; off draws the silhouette alone. |
 | `outlineFromPalette` | on | Outline in the palette's darkest colour. |
 | `reserveOutline` | off | Keep the palette's darkest colour for the outline alone (see below). |
 | `thinKeepsColor` | off | A pixel with nothing on both sides is lit, not outline (see below). |
@@ -97,6 +98,12 @@ belongs to the same object and is nearer by more than `depthEdge`. The line
 lands on the far side of every edge, so the nearer shape keeps all its
 pixels. Objects are told apart by their place in the list given to `render`
 (up to 255; an object's children share its id).
+
+With `interiorEdges` off only the first rule is kept: a pixel is outline when
+a neighbour is empty or outside the target, and folds and objects meeting
+are left to the light. An arm in front of the body then keeps its lit
+pixels instead of being drawn around, which at sprite sizes can be most of
+the arm.
 
 Two switches, both off by default, help with dark or thin models:
 

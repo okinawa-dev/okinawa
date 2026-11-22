@@ -251,3 +251,41 @@ TEST_CASE("A one pixel wide feature can keep its colour", "[pixel-outline]") {
   delete thin;
   delete wide;
 }
+
+TEST_CASE("The outline can be the silhouette alone", "[pixel-outline]") {
+  TestGLFWContext context;
+  OkConfig::setBool("graphics.textures", true);
+  std::vector<float>        v;
+  std::vector<unsigned int> faces;
+  addQuad(&v, &faces, -1.0f, -1.0f, 1.0f, 1.0f, -3.0f);  // far, pixels 0..7
+  addQuad(&v, &faces, 0.0f, -1.0f, 1.0f, 1.0f, -1.0f);   // near, right half
+  OkItem *folded = itemOf("folded", v, faces);
+  OkItem *back   = quadItem("back", -0.75f, -0.75f, 0.75f, 0.75f, -1.0f);
+  OkItem *front  = quadItem("front", 0.0f, -0.75f, 0.75f, 0.75f, -0.99f);
+  std::vector<OkObject *> one(1, folded);
+  std::vector<OkObject *> two;
+  two.push_back(back);
+  two.push_back(front);
+
+  OkPixelPass::Settings settings = blueOutline();
+  REQUIRE(settings.interiorEdges);  // folds and objects by default
+  std::vector<unsigned char> rgba = draw(settings, one);
+  REQUIRE(isOutline(rgba, 3, 3));
+  rgba = draw(settings, two);
+  REQUIRE(isOutline(rgba, 3, 3));
+
+  settings.interiorEdges = false;
+  rgba                   = draw(settings, one);
+  REQUIRE(isRed(rgba, 3, 3));  // the fold is not drawn
+  REQUIRE(isRed(rgba, 4, 3));
+  REQUIRE(isOutline(rgba, 0, 3));  // the silhouette still is
+  REQUIRE(isOutline(rgba, 7, 3));
+  REQUIRE(isOutline(rgba, 3, 0));
+  rgba = draw(settings, two);
+  REQUIRE(isRed(rgba, 3, 3));  // nor where the objects meet
+  REQUIRE(isOutline(rgba, 1, 3));
+  REQUIRE(isOutline(rgba, 6, 3));
+  delete folded;
+  delete back;
+  delete front;
+}
