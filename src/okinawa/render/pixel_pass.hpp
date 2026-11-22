@@ -36,6 +36,18 @@ public:
   /// Objects one render can tell apart for outlines (ids 1..255).
   static const int MAX_OBJECTS = 255;
 
+  /// How far the pass goes: the smooth light alone (no bands, palette or
+  /// outline), then the light cut into bands, then snapped to the palette
+  /// (the outline's reserved colour still kept out of the fill), then
+  /// everything with the outline (the default). To show how a sprite is
+  /// made stage by stage.
+  enum class Stage {
+    LIT,
+    BANDS,
+    PALETTE,
+    FULL
+  };
+
   struct Settings {
     /// The way the key light travels (from the light), any length, in
     /// WORLD space -- the space the objects stand in, not the camera's.
@@ -74,6 +86,8 @@ public:
     float depthEdge;
     /// Colours allowed; empty keeps every colour.
     OkPalette palette;
+    /// Where the pass stops; FULL by default.
+    Stage stage;
 
     Settings();
   };

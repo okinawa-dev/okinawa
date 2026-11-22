@@ -22,6 +22,7 @@ uniform vec3  outlineColor;
 uniform float depthEdge;     // a step in depth beyond this is an edge
 uniform int   outlineIndex;  // palette colour kept for the outline, -1 none
 uniform int   thinKeepsColor;  // 1: a pixel empty on both sides is lit
+uniform int   stage;  // 0 lit, 1 bands, 2 palette, 3 full (OkPixelPass::Stage)
 
 const int    MAX_PALETTE = 64;  // OkPalette::MAX_COLORS
 uniform vec3 palette[MAX_PALETTE];
@@ -95,7 +96,8 @@ void main() {
                !coveredAt(p + ivec2(-1, 0), size)) ||
               (!coveredAt(p + ivec2(0, 1), size) &&
                !coveredAt(p + ivec2(0, -1), size));
-  if (outlineOn == 1 && !(thin && thinKeepsColor == 1) &&
+  // The outline is the last stage.
+  if (stage >= 3 && outlineOn == 1 && !(thin && thinKeepsColor == 1) &&
       (edgeAgainst(p + ivec2(1, 0), size, id, depth) ||
        edgeAgainst(p + ivec2(-1, 0), size, id, depth) ||
        edgeAgainst(p + ivec2(0, 1), size, id, depth) ||
@@ -106,11 +108,14 @@ void main() {
   vec3  albedo  = texelFetch(albedoTex, p, 0).rgb;
   vec3  n       = normalize(texelFetch(normalIdTex, p, 0).rgb * 2.0 - 1.0);
   float lambert = clamp(dot(n, -normalize(keyDirection)), 0.0, 1.0);
-  float shade   = 1.0;
-  if (bands > 1) {
+  // Lit: the light as it falls. From the bands on, cut into steps.
+  float shade   = stage == 0 ? lambert : 1.0;
+  if (stage >= 1 && bands > 1) {
     float level = min(floor(lambert * float(bands)), float(bands - 1));
     shade       = level / float(bands - 1);
   }
-  vec3 light = vec3(ambient) + (1.0 - ambient) * shade * keyColor;
-  FragColor  = vec4(quantize(albedo * light, outlineIndex), 1.0);
+  vec3 light  = vec3(ambient) + (1.0 - ambient) * shade * keyColor;
+  vec3 colour = albedo * light;
+  // The palette from its stage on.
+  FragColor = vec4(stage >= 2 ? quantize(colour, outlineIndex) : colour, 1.0);
 }

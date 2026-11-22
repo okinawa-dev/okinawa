@@ -133,6 +133,46 @@ TEST_CASE("Light is cut into bands", "[pixel-pass]") {
   delete grey;
 }
 
+TEST_CASE("The pass stops at a stage", "[pixel-pass]") {
+  TestGLFWContext         context;
+  OkPixelPass             pass;
+  OkItem                 *grey = quad("grey", 2.0f, -1.0f, 0.8f, 0.8f, 0.8f);
+  std::vector<OkObject *> objects(1, grey);
+  OkPixelPass::Settings   settings = flat();
+  // A lambert of 0.7: banded it is the top band, smooth it is not.
+  settings.keyDirection = {-0.71414284f, 0.0f, -0.7f};
+  REQUIRE(OkPixelPass::Settings().stage == OkPixelPass::Stage::FULL);
+
+  SECTION("lit: the light as it falls, no bands") {
+    settings.stage = OkPixelPass::Stage::LIT;
+    // (0.25 + 0.75 * 0.7) * 0.8 = 0.62
+    REQUIRE(near(at(draw(pass, settings, objects), 4, 4)[0], 158));
+  }
+  SECTION("bands: the top band") {
+    settings.stage = OkPixelPass::Stage::BANDS;
+    REQUIRE(near(at(draw(pass, settings, objects), 4, 4)[0], 204));
+  }
+  SECTION("palette and outline") {
+    settings.outline = true;
+    settings.palette.addColor(0.1f, 0.1f, 0.1f);
+    settings.palette.addColor(0.75f, 0.75f, 0.75f);
+    settings.stage                  = OkPixelPass::Stage::FULL;
+    std::vector<unsigned char> full = draw(pass, settings, objects);
+    REQUIRE(near(at(full, 0, 0)[0], 26));   // the silhouette's outline
+    REQUIRE(near(at(full, 4, 4)[0], 191));  // the fill, snapped
+    settings.stage                    = OkPixelPass::Stage::BANDS;
+    std::vector<unsigned char> banded = draw(pass, settings, objects);
+    REQUIRE(near(at(banded, 0, 0)[0], 204));  // no palette, no outline
+    settings.stage                     = OkPixelPass::Stage::PALETTE;
+    std::vector<unsigned char> snapped = draw(pass, settings, objects);
+    REQUIRE(near(at(snapped, 0, 0)[0], 191));  // no outline yet
+    settings.stage                 = OkPixelPass::Stage::LIT;
+    std::vector<unsigned char> lit = draw(pass, settings, objects);
+    REQUIRE(near(at(lit, 0, 0)[0], 158));  // neither palette nor outline
+  }
+  delete grey;
+}
+
 TEST_CASE("The key light is in world space, not the camera's", "[pixel-pass]") {
   TestGLFWContext context;
   OkPixelPass     pass;

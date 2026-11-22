@@ -78,6 +78,7 @@ preview.
 | `outlineColor` | `(0.08, 0.06, 0.10)` | The outline colour otherwise (snapped to the palette when there is one). |
 | `depthEdge` | 0.1 | A step in depth (world units) that is an edge. |
 | `palette` | empty | Colours allowed; empty keeps every colour. |
+| `stage` | `Stage::FULL` | Where the pass stops (see Stages). |
 
 A pixel is lit as `ambient + (1 - ambient) * band / (bands - 1)`, where the
 band is the key light's lambert term cut into `bands` steps.
@@ -87,6 +88,15 @@ several view cameras (the four or eight directions of a sprite sheet) keeps
 the light on the same side of the body. To keep it on the same side of the
 screen instead, turn the direction with the camera. A key direction of zero
 length, or one that is not a number, lights from the default direction.
+
+### Stages
+
+`Settings::stage` stops the pass part-way, to show how a sprite is made:
+`Stage::LIT` is the key light and ambient as they fall (no bands, no
+palette, no outline), `Stage::BANDS` cuts the light into `bands` steps,
+`Stage::PALETTE` snaps every colour to the palette (keeping the outline's
+reserved colour out of the fill, as the full pass does), and `Stage::FULL`,
+the default, adds the outline.
 
 ## The outline
 
