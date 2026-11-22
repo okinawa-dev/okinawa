@@ -312,10 +312,10 @@ TEST_CASE("A negative timeout waits for the loop however long it takes",
     answer   = OkMcp::runOnLoop(countRun, -1.0);
     answered = true;
   });
-  bool queued = waitQueued(1);
+  bool              queued = waitQueued(1);
   // Held past the default wait (5 s): a bounded wait would have given up.
-  std::this_thread::sleep_for(std::chrono::duration<double>(
-      OkMcp::LOOP_WAIT_SECONDS + 0.5));
+  std::this_thread::sleep_for(
+      std::chrono::duration<double>(OkMcp::LOOP_WAIT_SECONDS + 0.5));
   bool early = answered;
   OkMcp::drainLoop();
   caller.join();
