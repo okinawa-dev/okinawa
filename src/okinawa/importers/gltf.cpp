@@ -250,15 +250,94 @@ namespace {
     return base + "#" + index;
   }
 
-  // Task 10 loads base colour textures.
+  /**
+   * @brief The texture-cache name an image is drawn from, loading it the
+   *        first time; empty when it cannot be had.
+   *
+   * An image inside the buffer (every .glb image) is decoded here and
+   * put in the cache under "<file>#image<n>", with one reference that
+   * this import hands back once the item holds its own. An image file
+   * beside a .gltf is named by its full path, and the item's range loads
+   * it like any texture file.
+   */
   std::string GltfBuilder::imagePath(const cgltf_image *image) {
-    (void)image;
-    return "";
+    std::map<const cgltf_image *, std::string>::const_iterator known =
+        imagePaths.find(image);
+    if (known != imagePaths.end()) {
+      return known->second;
+    }
+    std::string index = std::to_string(cgltf_image_index(data, image));
+    std::string found = "";
+    if (image->buffer_view != nullptr) {
+      const unsigned char *bytes = cgltf_buffer_view_data(image->buffer_view);
+      if (bytes == nullptr) {
+        note("image " + index + " has no data, drawn without it");
+      } else {
+        // Bottom row first, like every texture the engine loads.
+        stbi_set_flip_vertically_on_load(1);
+        int            width    = 0;
+        int            height   = 0;
+        int            channels = 0;
+        unsigned char *pixels   = stbi_load_from_memory(
+            bytes, static_cast<int>(image->buffer_view->size), &width, &height,
+            &channels, IMAGE_CHANNELS);
+        if (pixels == nullptr) {
+          note("image " + index + " could not be decoded, drawn without it");
+        } else {
+          std::string name = path + "#image" + index;
+          OkTexture  *texture =
+              OkTextureHandler::getInstance()->createTextureFromRawData(
+                  name, pixels, width, height, IMAGE_CHANNELS);
+          stbi_image_free(pixels);
+          if (texture != nullptr) {
+            ownTextures.push_back(name);
+            found = name;
+          }
+        }
+      }
+    } else if (image->uri != nullptr) {
+      std::string uri = image->uri;
+      if (uri.compare(0, 5, "data:") == 0) {
+        note("images embedded as data URIs are not supported: use .glb or "
+             "an image file");
+      } else {
+        std::vector<char> decoded(uri.begin(), uri.end());
+        decoded.push_back('\0');
+        cgltf_decode_uri(decoded.data());
+        std::filesystem::path file = folder / std::string(decoded.data());
+        if (std::filesystem::exists(file)) {
+          found = file.string();
+        } else {
+          note("image '" + uri + "' not found beside the file");
+        }
+      }
+    }
+    imagePaths[image] = found;
+    return found;
   }
 
   std::string GltfBuilder::texturePathFor(const cgltf_material *material) {
-    (void)material;
-    return "";
+    if (material == nullptr || !material->has_pbr_metallic_roughness) {
+      return "";
+    }
+    const cgltf_texture_view &view =
+        material->pbr_metallic_roughness.base_color_texture;
+    if (view.texture == nullptr) {
+      return "";
+    }
+    if (view.texcoord != 0) {
+      note("base colour textures on a second texture coordinate set are "
+           "drawn with the first");
+    }
+    if (view.has_transform) {
+      note("texture transforms (KHR_texture_transform) ignored");
+    }
+    if (view.texture->image == nullptr) {
+      note("textures without a PNG or JPEG image (basisu, webp) are not "
+           "supported");
+      return "";
+    }
+    return imagePath(view.texture->image);
   }
 
   // Base colour and alpha mode only. `doubleSided` and the texture's
