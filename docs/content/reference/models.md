@@ -201,9 +201,11 @@ imports blended.
 
 What is written is checked first, and `error` names the primitive and
 vertex at fault: positions, normals and weights must be finite, normals
-must have a length (they are written unit length), weights must not be
-negative and must not all be 0 (each vertex's are written normalised to
-add up to 1), and every inverse bind matrix must be finite. Bones need no
+must have a length that a float holds (they are written unit length),
+weights must not be negative, must not all be 0 and must add up to what a
+float holds (each vertex's are written normalised to add up to 1), and
+every inverse bind matrix must be finite (and there are none without a
+skeleton). Bones need no
 check, since `OkSkeleton::addBone` refuses what is not finite and keeps
 rotations unit length. The skin names its `skeleton` root only when the
 skeleton has exactly one root bone.
@@ -223,6 +225,10 @@ model.primitives.push_back(skin);
 std::string error;
 if (!OkGltfExporter::writeGlb(model, "body.glb", &error)) { ... }
 ```
+
+`model.generator` is written as the file's `asset.generator` (empty
+writes `okinawa OkGltfExporter`): a tool that must recognise its own files
+later, before overwriting one, can name itself there.
 
 `toGlb` gives the bytes instead of writing them. It builds bytes only and
 touches no GL, so it can run in a job.

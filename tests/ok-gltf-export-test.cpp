@@ -287,3 +287,41 @@ TEST_CASE("Values that are not numbers, or weights that are none, are "
   REQUIRE_FALSE(OkGltfExporter::toGlb(model, &bytes, &error));
   REQUIRE(error == "inverse bind matrix 1 is not finite");
 }
+
+TEST_CASE("Sums past what a float holds, and bind matrices with no bones, "
+          "are refused",
+          "[gltf-export]") {
+  std::vector<unsigned char> bytes;
+  std::string                error;
+  OkGltfExporter::Model      model = twoBones();
+  // Each value is finite; the normal's length is not.
+  model.primitives[0].normals[0] = 3e38f;
+  model.primitives[0].normals[1] = 3e38f;
+  REQUIRE_FALSE(OkGltfExporter::toGlb(model, &bytes, &error));
+  REQUIRE(error == "primitive 0: vertex 0: normal is not finite or has no "
+                   "length");
+  model                          = twoBones();
+  model.primitives[1].weights[0] = 3e38f;
+  model.primitives[1].weights[1] = 3e38f;
+  REQUIRE_FALSE(OkGltfExporter::toGlb(model, &bytes, &error));
+  REQUIRE(error == "primitive 1: vertex 0: weights sum is not finite");
+  model = OkGltfExporter::Model();
+  OkGltfExporter::Primitive plain;
+  plain.positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+  plain.indices   = {0, 1, 2};
+  model.primitives.push_back(plain);
+  model.inverseBind = {glm::mat4(1.0f)};
+  REQUIRE_FALSE(OkGltfExporter::toGlb(model, &bytes, &error));
+  REQUIRE(error == "inverseBind needs a skeleton");
+}
+
+TEST_CASE("The file names its generator", "[gltf-export]") {
+  OkGltfExporter::Model      model = twoBones();
+  std::vector<unsigned char> bytes;
+  std::string                error;
+  REQUIRE(OkGltfExporter::toGlb(model, &bytes, &error));
+  REQUIRE(glbJson(bytes)["asset"]["generator"] == "okinawa OkGltfExporter");
+  model.generator = "creattor mesh_export";
+  REQUIRE(OkGltfExporter::toGlb(model, &bytes, &error));
+  REQUIRE(glbJson(bytes)["asset"]["generator"] == "creattor mesh_export");
+}

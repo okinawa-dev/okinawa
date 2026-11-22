@@ -101,6 +101,9 @@ bool OkGltfExporter::toGlb(const Model                &model,
   }
   int  bones   = model.skeleton.getBoneCount();
   bool skinned = bones > 0;
+  if (!skinned && !model.inverseBind.empty()) {
+    return fail(error, "inverseBind needs a skeleton");
+  }
   if (skinned && !model.inverseBind.empty() &&
       static_cast<int>(model.inverseBind.size()) != bones) {
     return fail(error, "inverseBind needs one matrix per bone");
@@ -152,7 +155,7 @@ bool OkGltfExporter::toGlb(const Model                &model,
         glm::vec3 n(prim.normals[v * 3], prim.normals[v * 3 + 1],
                     prim.normals[v * 3 + 2]);
         if (!finite(n.x) || !finite(n.y) || !finite(n.z) ||
-            glm::length(n) == 0.0f) {
+            glm::length(n) == 0.0f || !finite(glm::length(n))) {
           return fail(error, vertex + "normal is not finite or has no length");
         }
       }
@@ -169,6 +172,9 @@ bool OkGltfExporter::toGlb(const Model                &model,
         if (!(sum > 0.0f)) {
           return fail(error, vertex + "weights sum to 0");
         }
+        if (!finite(sum)) {
+          return fail(error, vertex + "weights sum is not finite");
+        }
       }
     }
     for (size_t i = 0; i < prim.joints.size(); i++) {
@@ -183,13 +189,14 @@ bool OkGltfExporter::toGlb(const Model                &model,
   }
 
   Writer w;
-  w.doc["asset"]["version"]   = "2.0";
-  w.doc["asset"]["generator"] = "okinawa OkGltfExporter";
-  w.doc["accessors"]          = json::array();
-  w.doc["bufferViews"]        = json::array();
-  w.doc["nodes"]              = json::array();
-  w.doc["materials"]          = json::array();
-  json sceneNodes             = json::array();
+  w.doc["asset"]["version"] = "2.0";
+  w.doc["asset"]["generator"] =
+      model.generator.empty() ? "okinawa OkGltfExporter" : model.generator;
+  w.doc["accessors"]   = json::array();
+  w.doc["bufferViews"] = json::array();
+  w.doc["nodes"]       = json::array();
+  w.doc["materials"]   = json::array();
+  json sceneNodes      = json::array();
 
   // Bones first, so a bone's node index is its bone index.
   for (int b = 0; b < bones; b++) {

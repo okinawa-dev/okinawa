@@ -53,6 +53,9 @@ public:
     /// One per bone; empty takes the inverse of each bone's world
     /// transform at the skeleton's rest pose.
     std::vector<glm::mat4> inverseBind;
+    /// The file's asset.generator; empty writes "okinawa OkGltfExporter".
+    /// A tool that must know its own files again later can name itself.
+    std::string generator;
   };
 
   OkGltfExporter() = delete;
@@ -60,7 +63,9 @@ public:
   /**
    * @brief The model as .glb bytes; false with `error` naming the fault
    *        (the primitive and vertex, for a value that is not finite, a
-   *        normal with no length or weights that are negative or all 0).
+   *        normal with no length or one past what a float holds, weights
+   *        that are negative, all 0 or add up past what a float holds;
+   *        inverse bind matrices with no skeleton).
    */
   static bool toGlb(const Model &model, std::vector<unsigned char> *bytes,
                     std::string *error);
