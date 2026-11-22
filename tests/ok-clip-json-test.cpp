@@ -128,6 +128,18 @@ TEST_CASE("A valid document without frameCount reads", "[clip-json]") {
   REQUIRE(clip.getFrameCount() == 2);
 }
 
+TEST_CASE("A clip with no bones is not saved", "[clip-json]") {
+  std::filesystem::path file =
+      std::filesystem::temp_directory_path() /
+      ("okinawa-test-empty-" + std::to_string(getpid()) + ".clip.json");
+  std::filesystem::remove(file);
+  OkClip      empty;
+  std::string error;
+  REQUIRE_FALSE(empty.save(file.string(), &error));
+  REQUIRE(mentions(error, "clip has no bones"));
+  REQUIRE_FALSE(std::filesystem::exists(file));
+}
+
 TEST_CASE("Clips save and load through a file", "[clip-json]") {
   // One name per process, so two test runs never share the file.
   std::filesystem::path file =

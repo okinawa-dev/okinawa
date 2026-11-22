@@ -17,6 +17,13 @@ namespace {
 
   const char *const CLIP_FORMAT = "okinawa-clip";
 
+  // Below this a quaternion has no direction to normalise to.
+  const float MIN_QUAT_LENGTH = 1e-6f;
+
+  bool isFinite(const glm::vec3 &v) {
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+  }
+
 }  // namespace
 
 const int OkClip::FORMAT_VERSION;
@@ -62,10 +69,17 @@ bool OkClip::addFrame(const glm::vec3              &root,
   if (boneNames.empty() || rotations.size() != boneNames.size()) {
     return false;
   }
+  if (!isFinite(root)) {
+    return false;
+  }
   Frame frame;
   frame.root = root;
   for (size_t i = 0; i < rotations.size(); i++) {
-    frame.rotations.push_back(glm::normalize(rotations[i]));
+    float length = glm::length(rotations[i]);
+    if (!std::isfinite(length) || length < MIN_QUAT_LENGTH) {
+      return false;
+    }
+    frame.rotations.push_back(rotations[i] / length);
   }
   frames.push_back(frame);
   return true;
@@ -298,6 +312,11 @@ bool OkClip::fromJson(const std::string &text, std::string *error) {
 }
 
 bool OkClip::save(const std::string &path, std::string *error) const {
+  // fromJson() refuses a document without bones, so save() never writes one.
+  if (boneNames.empty()) {
+    okSetError(error, "clip has no bones");
+    return false;
+  }
   return okWriteTextFile(path, toJson(), error);
 }
 

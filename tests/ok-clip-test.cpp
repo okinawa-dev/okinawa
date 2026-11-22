@@ -7,6 +7,7 @@
 #include <cmath>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -66,6 +67,27 @@ TEST_CASE("A frame of the wrong size is refused", "[clip]") {
   std::vector<glm::quat> one;
   one.push_back(identity());
   REQUIRE_FALSE(clip.addFrame(glm::vec3(0.0f), one));
+  REQUIRE(clip.getFrameCount() == 2);
+}
+
+TEST_CASE("A frame with a zero or non-finite rotation or root is refused",
+          "[clip]") {
+  OkClip                 clip = slide(false);
+  float                  inf  = std::numeric_limits<float>::infinity();
+  float                  nan  = std::numeric_limits<float>::quiet_NaN();
+  std::vector<glm::quat> zero;
+  zero.push_back(identity());
+  zero.push_back(OkSkeleton::makeQuat(0.0f, 0.0f, 0.0f, 0.0f));
+  REQUIRE_FALSE(clip.addFrame(glm::vec3(0.0f), zero));
+  std::vector<glm::quat> notFinite;
+  notFinite.push_back(OkSkeleton::makeQuat(nan, 0.0f, 0.0f, 1.0f));
+  notFinite.push_back(identity());
+  REQUIRE_FALSE(clip.addFrame(glm::vec3(0.0f), notFinite));
+  std::vector<glm::quat> fine;
+  fine.push_back(identity());
+  fine.push_back(identity());
+  REQUIRE_FALSE(clip.addFrame(glm::vec3(0.0f, inf, 0.0f), fine));
+  REQUIRE_FALSE(clip.addFrame(glm::vec3(nan, 0.0f, 0.0f), fine));
   REQUIRE(clip.getFrameCount() == 2);
 }
 

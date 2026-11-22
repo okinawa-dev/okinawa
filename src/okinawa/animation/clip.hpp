@@ -45,7 +45,11 @@ public:
   void  setLoop(bool on);
   bool  getLoop() const;
 
-  /** @brief Append a frame; false unless there is one rotation a bone. */
+  /**
+   * @brief Append a frame; false unless there is one rotation a bone, the
+   *        root is finite and every rotation is finite and of non-zero
+   *        length. Rotations are stored normalised.
+   */
   bool addFrame(const glm::vec3 &root, const std::vector<glm::quat> &rotations);
   int  getFrameCount() const;
   /** @brief A frame; an empty one when out of range. */
@@ -70,6 +74,7 @@ public:
   std::string toJson() const;
   /** @brief Replace this clip; false with a message, clip unchanged. */
   bool fromJson(const std::string &text, std::string *error);
+  /** @brief Write toJson() to `path`; false for a clip with no bones. */
   bool save(const std::string &path, std::string *error) const;
   bool load(const std::string &path, std::string *error);
 
