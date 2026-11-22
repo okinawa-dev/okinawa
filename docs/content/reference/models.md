@@ -6,9 +6,10 @@ nav_order: 4
 
 # Loading 3D models
 
-Okinawa loads 3D models from files into an `OkItem` you can add to a scene.
-**Wavefront OBJ** is the only format supported today; other formats would need
-their own importer.
+Okinawa loads 3D models from files into an `OkItem` you can add to a scene:
+**Wavefront OBJ** through `OkWavefrontImporter`, and **glTF 2.0** (`.gltf`
+with its buffers, or `.glb`) through `OkGltfImporter`, which also reads
+skins (see [Animation](/reference/animation.html)).
 
 ## OkWavefrontImporter
 
@@ -100,3 +101,81 @@ OkWavefrontImporter::parseMeshWithNormals("assets/table.obj", vertices,
                                           indices);
 ```
 
+## OkGltfImporter
+
+```cpp
+#include "okinawa/importers/gltf.hpp"
+
+OkGltfImporter::Result result;
+if (!OkGltfImporter::importFile("assets/hero.glb", &result)) {
+  OkLogger::error("Game", result.error);
+} else {
+  scene->addObject(result.item);           // the caller owns it
+  for (size_t i = 0; i < result.unsupported.size(); i++) {
+    OkLogger::warning("Game", result.unsupported[i]);
+  }
+}
+```
+
+A file becomes **one item** with a material range per primitive. What is read:
+
+- Triangle lists, strips and fans, with positions, normals (computed from
+  the winding when absent), the first texture coordinate set, indices.
+  Quantized attributes (`KHR_mesh_quantization`) are read like any other.
+- Materials as base colour: `baseColorFactor` (linear in the file, turned
+  into the engine's sRGB by `OkGltfImporter::linearToSrgb`) and
+  `baseColorTexture`. `alphaMode` `MASK` is a cutout (at 0.5), `BLEND` is
+  seen through.
+- Skins: the item is then an `OkSkinnedItem`. Skins over the same joints are
+  merged into one skeleton; tip nodes under joints (`Head_end`) become bones
+  with no weights; meshes hung under a joint are weighted to it and move with
+  it. The skeleton rests in the **bind pose** (the inverse bind matrices), in
+  the scene's space: whatever turned or scaled the armature is inside its
+  root bones. A skin may write its vertices and inverse binds in the scene
+  or in the mesh node's own space; the importer finds which from the skin's
+  root joint (`nodeWorld(root) * IBM(root)`), and so **assumes the root
+  joint stands at its bind pose in the node tree** -- true of the exporters
+  tried (FBX2glTF, KayKit). The pose the file's nodes stand in comes back as
+  `result.nodePose`.
+- Unskinned meshes are baked where their nodes put them.
+
+### Images
+
+The importer decodes every image itself (PNG or JPEG, through stb_image),
+whether it lives in the buffer -- every image of a `.glb` -- or in a file
+beside a `.gltf` (a relative or `file://` URI, percent-escapes decoded), and
+puts it in the texture cache under a **versioned name**: the file's
+canonical path (one spelling shared by every other), the image's place in
+it, and a stamp of what it held -- the file's write time and size and an
+FNV-1a fingerprint of the image bytes. A model exported again under the same
+name is therefore read again rather than drawn with the pixels cached the
+first time, and an item imported earlier keeps the image it was imported
+with. `OkItem::getRangeTextureName(range)` returns the name a range is drawn
+from. Images embedded as data URIs are not read (use a `.glb`, or a file
+beside the `.gltf`).
+
+### What is not read
+
+What is not read is **listed** in `result.unsupported`, one line per kind:
+animations, cameras, lights, scenes other than the default, morph targets,
+points and lines, more than four influences per vertex, texture coordinate
+sets after the first, vertex colours and custom attributes, metallic and
+roughness and every other PBR input, double sides, sampler settings,
+texture transforms, alpha cutoffs other than 0.5, data-URI images,
+extensions.
+
+Required extensions follow one rule: a file that **requires** an extension
+that changes what the buffers or images hold -- `EXT_meshopt_compression`,
+`KHR_draco_mesh_compression`, any other `*_compression`,
+`KHR_texture_basisu`, `EXT_texture_webp`, `EXT_texture_avif` -- is refused,
+since read without it the data would come in wrong or empty. Any other
+required extension (texture transforms, material or light extensions) only
+changes how the file is drawn: it is listed and the file is imported
+without it. Extensions that are only used are listed as ignored.
+
+The import fails, with `result.error`, only when nothing can be drawn: the
+file does not read or validate, its buffers cannot be loaded, it requires a
+data extension, it holds no triangles, or its skeleton has more than 128
+bones.
+
+The importer creates GL objects: call it on the loop thread.

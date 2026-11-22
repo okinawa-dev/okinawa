@@ -107,3 +107,10 @@ Both are pure arithmetic and are unit-tested without a graphics context,
 because they are the half of a preview that decides whether the object
 is in the picture at all — and an empty rectangle looks exactly like a
 preview that failed to load.
+
+## Pixel art
+
+`OkPreview` shows an object the way the world draws it. To draw it as a
+sprite instead -- banded light, a one-pixel outline, a palette -- use
+`OkPixelPass` (see [Pixel art](/reference/pixel-art.html)), which takes the
+same target, matrices and object list.

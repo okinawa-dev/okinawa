@@ -76,7 +76,8 @@ public:
    * back the framebuffer, viewport, program, vertex array, textures and
    * sampler on units 0 to 2, frustum and switches it found, so it can be
    * called from inside another pass. Nothing is culled. A key direction
-   * of zero length lights from the default direction.
+   * of zero length, or one that is not a number, lights from the default
+   * direction.
    *
    * @param objects may contain nulls. The i-th object (and its
    *        children) is object i + 1 for the outline between objects.
