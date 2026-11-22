@@ -311,15 +311,67 @@ TEST_CASE("One object's pixels can be kept alone, the others hiding it",
     for (int x = 0; x < SIDE; x++) {
       size_t i = (static_cast<size_t>(y) * SIDE + x) * 4;
       // The left half is the near object's: hidden in the far one's
-      // pixels, kept as the full render drew it in its own.
+      // pixels, kept as the full render drew it in its own. The other
+      // object's pixels next to a kept one are kept too, as the full
+      // render drew them (the edge where the two meet); the rest empty.
       const std::vector<unsigned char> &kept  = x < SIDE / 2 ? front : back;
       const std::vector<unsigned char> &other = x < SIDE / 2 ? back : front;
       for (int k = 0; k < 4; k++) {
         REQUIRE(kept[i + k] == all[i + k]);
       }
-      REQUIRE(isEmpty(other, x, y));
+      bool meets = x == SIDE / 2 - 1 || x == SIDE / 2;
+      if (meets) {
+        for (int k = 0; k < 4; k++) {
+          REQUIRE(other[i + k] == all[i + k]);
+        }
+      } else {
+        REQUIRE(isEmpty(other, x, y));
+      }
     }
   }
   delete near;
   delete far;
+}
+
+TEST_CASE("A layer laid over the rest drawn alone is the full render",
+          "[pixel-outline]") {
+  TestGLFWContext context;
+  OkConfig::setBool("graphics.textures", true);
+  // A body and a smaller prop over its right edge and past it, the prop
+  // in front of the body and then behind it; with every edge outlined and
+  // with the silhouette alone. The body drawn alone with the prop's layer
+  // over it (the layer's pixels where it has any) is what the two drawn
+  // together give, pixel for pixel: where they meet, the line the full
+  // render draws, on whichever side it draws it.
+  float depths[2] = {-1.0f, -3.0f};
+  for (int d = 0; d < 2; d++) {
+    for (int interior = 0; interior < 2; interior++) {
+      OkItem *body = quadItem("body", -0.75f, -0.75f, 0.5f, 0.75f, -2.0f);
+      OkItem *prop = quadItem("prop", 0.0f, -0.25f, 1.0f, 0.25f, depths[d]);
+      std::vector<OkObject *> both;
+      both.push_back(body);
+      both.push_back(prop);
+      std::vector<OkObject *> alone(1, body);
+      OkPixelPass::Settings   settings    = blueOutline();
+      settings.interiorEdges              = interior == 1;
+      std::vector<unsigned char> together = draw(settings, both);
+      std::vector<unsigned char> under    = draw(settings, alone);
+      settings.onlyObject                 = 2;
+      std::vector<unsigned char> layer    = draw(settings, both);
+      for (int y = 0; y < SIDE; y++) {
+        for (int x = 0; x < SIDE; x++) {
+          size_t i = (static_cast<size_t>(y) * SIDE + x) * 4;
+          const std::vector<unsigned char> &top =
+              isEmpty(layer, x, y) ? under : layer;
+          for (int k = 0; k < 4; k++) {
+            INFO("prop depth " << depths[d] << ", interior edges " << interior
+                               << ", pixel " << x << ", " << y);
+            REQUIRE(top[i + k] == together[i + k]);
+          }
+        }
+      }
+      delete body;
+      delete prop;
+    }
+  }
 }

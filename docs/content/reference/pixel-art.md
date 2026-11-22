@@ -79,7 +79,7 @@ preview.
 | `depthEdge` | 0.1 | A step in depth (world units) that is an edge. |
 | `palette` | empty | Colours allowed; empty keeps every colour. |
 | `stage` | `Stage::FULL` | Where the pass stops (see Stages). |
-| `onlyObject` | 0 | 0 keeps every object; otherwise only that object's pixels (see Layers). |
+| `onlyObject` | 0 | 0 keeps every object; otherwise only that object's pixels and the others' next to them (see Layers). |
 
 A pixel is lit as `ambient + (1 - ambient) * band / (bands - 1)`, where the
 band is the key light's lambert term cut into `bands` steps.
@@ -102,13 +102,22 @@ the default, adds the outline.
 ### Layers
 
 `Settings::onlyObject` keeps the pixels of one object alone (its index in
-the list plus one) and leaves every other pixel empty. Every object is
-still drawn, so the ones in front hide it: a sword drawn with the body it
-is held by, `onlyObject` the sword's, comes out as the sword the full
-render shows (its own outline included, since the outline is always on an
-object's own pixels), with a hole wherever the body is in front. Rendered
-next to the body alone, the two can be composited in a game and swapped
-for another weapon.
+the list plus one) and leaves every other pixel empty, except the other
+objects' pixels next to one of its own. Every object is still drawn, so
+the ones in front hide it: a sword drawn with the body it is held by,
+`onlyObject` the sword's, comes out as the sword the full render shows,
+with a hole wherever the body is in front, and a one-pixel fringe of the
+body round it, coloured as the full render colours it.
+
+The fringe is there because the outline goes on the far side of an edge:
+where the sword is in front, the line is on the body's pixels, and where
+it is behind, the body's pixels have no line that the body drawn alone
+would give them (a silhouette). Laid over the body drawn alone (the
+layer's pixels wherever it has any), the layer gives the full render
+pixel for pixel, with every edge outlined or the silhouette alone, and
+can be swapped for another weapon's layer. Only the objects drawn in the
+layer's render take part: two layers drawn each with the body alone and
+laid over it miss whatever one hides of the other, or their line.
 
 ## The outline
 

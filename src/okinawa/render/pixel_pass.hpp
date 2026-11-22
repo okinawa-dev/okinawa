@@ -90,11 +90,13 @@ public:
     /// Where the pass stops; FULL by default.
     Stage stage;
     /// 0 (the default) keeps every object. Otherwise only the pixels of
-    /// object `onlyObject` (its index + 1, as in render()) are kept, as
-    /// the full render colours them, and every other pixel is empty: the
-    /// other objects are still drawn, so whatever of them is in front
-    /// hides it. One layer of a sprite made of several (a weapon over a
-    /// body) is drawn this way.
+    /// object `onlyObject` (its index + 1, as in render()) and the other
+    /// objects' pixels next to them are kept, as the full render colours
+    /// them, and every other pixel is empty: the other objects are still
+    /// drawn, so whatever of them is in front hides it, and the fringe
+    /// carries the line where they meet. One layer of a sprite made of
+    /// several (a weapon over a body) is drawn this way: laid over the
+    /// rest drawn without it, it gives the full render.
     int onlyObject;
 
     Settings();
