@@ -102,10 +102,16 @@ OkPoint OkObject::getPosition() const {
   if (isPlacedByMatrix()) {
     return OkPoint(glm::vec3(getTransformMatrix()[3]));
   }
+  return _positionByTrs();
+}
+
+// No node from here up is placed by a matrix (getPosition asked once):
+// the parents are walked without asking again at every level.
+OkPoint OkObject::_positionByTrs() const {
   if (_parent) {
     // Transform local position by parent's transform
-    OkPoint worldPos = _parent->getRotation().transformPoint(position);
-    return worldPos + _parent->getPosition();
+    OkPoint worldPos = _parent->_rotationByTrs().transformPoint(position);
+    return worldPos + _parent->_positionByTrs();
   }
   return position;
 }
@@ -158,8 +164,13 @@ OkRotation OkObject::getRotation() const {
   if (isPlacedByMatrix()) {
     return rotationOfMatrix(getTransformMatrix());
   }
+  return _rotationByTrs();
+}
+
+// As _positionByTrs: the matrix question was asked once, by getRotation.
+OkRotation OkObject::_rotationByTrs() const {
   if (_parent) {
-    return _parent->getRotation().combine(rotation);
+    return _parent->_rotationByTrs().combine(rotation);
   }
   return rotation;
 }

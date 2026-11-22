@@ -22,6 +22,12 @@ public:
     DEBUG_HELPER_COUNT
   };
 
+private:
+  // World position and rotation from the Euler TRS chain, for a node with
+  // no matrix on it or above it (unchecked: the public getters check).
+  OkPoint    _positionByTrs() const;
+  OkRotation _rotationByTrs() const;
+
 protected:
   std::string name;
 
@@ -204,6 +210,11 @@ public:
    * getRotation() report where the matrix puts it (and so do they for
    * its descendants). The transform is updated at once: a camera's view
    * follows without a step.
+   *
+   * The rotation reported for a matrix with shear (a non-uniform scale
+   * under a rotated parent, say) is approximate: scale is taken out of
+   * each column and the nearest pure rotation kept, which is not exactly
+   * how the sheared axes point. A mirror is dropped too.
    */
   void setLocalMatrix(const glm::mat4 &matrix);
   /** @brief Go back to position, rotation and scale, updated at once. */
