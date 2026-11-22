@@ -359,11 +359,23 @@ void OkCamera::updateForTarget(const OkObject *target, float dt) {
 void OkCamera::look(float yawDeg, float pitchDeg) {
   // Free-fly: rotate self. Convention: +yaw looks right, +pitch looks up. Pitch
   // is clamped to avoid flipping.
+  // The angles are worked in the world, where "up" and "right" mean
+  // something to whoever moves the mouse.
   OkRotation  rot      = getRotation();
   float       pitch    = rot.getPitch() + glm::radians(pitchDeg);
   float       yaw      = rot.getYaw() - glm::radians(yawDeg);
   const float maxPitch = glm::radians(89.0f);
   pitch                = std::min(pitch, maxPitch);
   pitch                = std::max(pitch, -maxPitch);
-  setRotation(pitch, yaw, rot.getRoll());
+  OkRotation world(pitch, yaw, rot.getRoll());
+  if (getParent() == nullptr) {
+    setRotation(world);
+    return;
+  }
+  // setRotation is local: under a rotated parent the world rotation is
+  // taken back through the parent's (a rotation's inverse is its
+  // transpose), or the camera turns by the parent's rotation twice.
+  glm::mat4 parentInverse =
+      glm::transpose(getParent()->getRotation().getMatrix());
+  setRotation(OkRotation::fromMatrix(parentInverse * world.getMatrix()));
 }

@@ -22,12 +22,6 @@ public:
     DEBUG_HELPER_COUNT
   };
 
-private:
-  // World position and rotation from the Euler TRS chain, for a node with
-  // no matrix on it or above it (unchecked: the public getters check).
-  OkPoint    _positionByTrs() const;
-  OkRotation _rotationByTrs() const;
-
 protected:
   std::string name;
 
@@ -78,7 +72,8 @@ public:
   OkObject(const std::string &name);
   virtual ~OkObject();
 
-  // Position
+  // Position. getPosition() is in world coordinates: where
+  // getTransformMatrix() puts the origin. setPosition() is local.
   OkPoint getPosition() const;
   void    setPosition(float x, float y, float z);
   void    setPosition(const OkPoint &newPosition);
@@ -145,7 +140,8 @@ public:
     return 0.0f;
   }
 
-  // Rotation
+  // Rotation. getRotation() is in world coordinates: the rotation
+  // getTransformMatrix() draws with. setRotation() is local.
   OkRotation getRotation() const;
   void       setRotation(float x, float y, float z);
   void       setRotation(const OkRotation &newRotation);

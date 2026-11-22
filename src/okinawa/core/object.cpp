@@ -92,26 +92,18 @@ OkObject::~OkObject() {
 
 /**
  * @brief Get the position of the object in world coordinates.
- *        If the object has a parent, the position is transformed by the
- *        parent's rotation and position.
+ *        For an object with a parent (or a matrix of its own) this is
+ *        where getTransformMatrix puts its origin: the parents' rotation,
+ *        scale and position all apply, in the order they are drawn with.
  * @return The world position of the object.
  */
 OkPoint OkObject::getPosition() const {
-  // Below a node placed by a matrix the parents' Euler rotations no
-  // longer say where things are; the matrix chain does.
-  if (isPlacedByMatrix()) {
+  // One arithmetic for "where is it" and "where is it drawn". An Euler
+  // chain walked on its own used to compose the parents the other way
+  // round and leave their scale out: under a parent turned on one axis
+  // and a child turned on another the two answers parted.
+  if (_parent != nullptr || useLocalMatrix) {
     return OkPoint(glm::vec3(getTransformMatrix()[3]));
-  }
-  return _positionByTrs();
-}
-
-// No node from here up is placed by a matrix (getPosition asked once):
-// the parents are walked without asking again at every level.
-OkPoint OkObject::_positionByTrs() const {
-  if (_parent) {
-    // Transform local position by parent's transform
-    OkPoint worldPos = _parent->_rotationByTrs().transformPoint(position);
-    return worldPos + _parent->_positionByTrs();
   }
   return position;
 }
@@ -156,21 +148,16 @@ void OkObject::move(float dx, float dy, float dz) {
 
 /**
  * @brief Get the rotation of the object in world coordinates.
- *        If the object has a parent, the rotation is transformed by the
- *        parent's rotation.
+ *        For an object with a parent (or a matrix of its own) this is the
+ *        rotation getTransformMatrix draws with, scale taken out (see
+ *        setLocalMatrix for what a sheared matrix loses).
  * @return The world rotation of the object.
  */
 OkRotation OkObject::getRotation() const {
-  if (isPlacedByMatrix()) {
+  // As getPosition: the matrix the object is drawn with is the answer.
+  // An unparented object keeps its own angles exactly, not read back.
+  if (_parent != nullptr || useLocalMatrix) {
     return rotationOfMatrix(getTransformMatrix());
-  }
-  return _rotationByTrs();
-}
-
-// As _positionByTrs: the matrix question was asked once, by getRotation.
-OkRotation OkObject::_rotationByTrs() const {
-  if (_parent) {
-    return _parent->_rotationByTrs().combine(rotation);
   }
   return rotation;
 }
