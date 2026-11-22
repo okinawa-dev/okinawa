@@ -18,9 +18,11 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/type_ptr.hpp>
+#include <iomanip>
 #include <iterator>
 #include <map>
 #include <set>
+#include <sstream>
 #include <stb_image.h>
 #include <string>
 #include <vector>
@@ -130,18 +132,39 @@ namespace {
       hash ^= static_cast<unsigned long long>(bytes[i]);
       hash *= 1099511628211ULL;
     }
-    char text[17];
-    std::snprintf(text, sizeof(text), "%016llx", hash);
-    return std::string(text);
+    std::ostringstream text;
+    text << std::hex << std::setw(16) << std::setfill('0') << hash;
+    return text.str();
   }
 
   /**
-   * @brief Whether the importer reads what a glTF extension adds; a file
-   *        that requires any other is refused. Quantized attributes are
-   *        read like any other: cgltf unpacks them.
+   * @brief Whether the importer reads what a glTF extension adds.
+   *        Quantized attributes are read like any other: cgltf unpacks
+   *        them.
    */
   bool isHandledExtension(const std::string &extension) {
     return extension == "KHR_mesh_quantization";
+  }
+
+  /**
+   * @brief Whether a glTF extension changes what the buffers or images
+   *        hold (compressed geometry, other image formats). Read without
+   *        it, such a file comes in wrong or empty, so a file that
+   *        requires one is refused; any other required extension
+   *        (texture transforms, materials, lights) only changes how the
+   *        data is drawn, and the file is imported without it.
+   */
+  bool isDataExtension(const std::string &extension) {
+    if (extension == "EXT_meshopt_compression" ||
+        extension == "KHR_draco_mesh_compression" ||
+        extension == "KHR_texture_basisu" || extension == "EXT_texture_webp" ||
+        extension == "EXT_texture_avif") {
+      return true;
+    }
+    std::string suffix = "_compression";
+    return extension.size() > suffix.size() &&
+           extension.compare(extension.size() - suffix.size(), suffix.size(),
+                             suffix) == 0;
   }
 
   /** @brief One bone's share of a vertex, before the four are chosen. */
@@ -270,9 +293,20 @@ namespace {
       note("only the default scene is imported (the file has " +
            std::to_string(data->scenes_count) + ")");
     }
+    // Required ones that reach here change only how the file is drawn
+    // (the others were refused before the buffers were read).
+    std::set<std::string> required;
+    for (size_t i = 0; i < data->extensions_required_count; i++) {
+      std::string extension = data->extensions_required[i];
+      required.insert(extension);
+      if (!isHandledExtension(extension)) {
+        note("required extension '" + extension +
+             "' is not supported: drawn without it");
+      }
+    }
     for (size_t i = 0; i < data->extensions_used_count; i++) {
       std::string extension = data->extensions_used[i];
-      if (!isHandledExtension(extension)) {
+      if (!isHandledExtension(extension) && required.count(extension) == 0) {
         note("extension '" + extension + "' ignored");
       }
     }
@@ -706,7 +740,10 @@ namespace {
         // A file URI names a path on this machine; anything else is a
         // path relative to the .gltf, or an absolute one.
         std::string written = uri;
-        if (written.compare(0, 7, "file://") == 0) {
+        // file:///path and file://localhost/path both name /path.
+        if (written.compare(0, 16, "file://localhost") == 0) {
+          written = written.substr(16);
+        } else if (written.compare(0, 7, "file://") == 0) {
           written = written.substr(7);
         }
         std::vector<char> decoded(written.begin(), written.end());
@@ -1137,8 +1174,8 @@ namespace {
       weights.push_back(rawWeights);
     }
     if (joints.size() > 1) {
-      note("more than four bone influences per vertex: the four heaviest "
-           "are kept, renormalised");
+      note(where + ": more than four bone influences per vertex: the four "
+                   "heaviest are kept, renormalised");
     }
     bool past = false;
     for (size_t v = 0; v < count; v++) {
@@ -1286,12 +1323,13 @@ bool OkGltfImporter::importFile(const std::string &path, Result *out) {
     OkLogger::error("Gltf", out->error);
     return false;
   }
-  // A required extension changes what the data means (compressed
+  // A required extension that changes what the data holds (compressed
   // buffers, other image formats): read without it, the file would come
-  // in wrong, or empty, with no word as to why.
+  // in wrong, or empty, with no word as to why. Other required ones are
+  // listed in `unsupported` and the file is drawn without them.
   for (size_t i = 0; i < data->extensions_required_count; i++) {
     std::string extension = data->extensions_required[i];
-    if (!isHandledExtension(extension)) {
+    if (isDataExtension(extension)) {
       out->error = "'" + path + "' requires the glTF extension '" + extension +
                    "', which the engine does not support";
       OkLogger::error("Gltf", out->error);

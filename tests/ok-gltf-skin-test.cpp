@@ -304,6 +304,7 @@ TEST_CASE("More than four influences: the four heaviest, renormalised",
   OkGltfImporter::Result result;
   OkSkinnedItem         *item = importScene(g, dir, &result);
   REQUIRE(mentions(result.unsupported, "the four heaviest"));
+  REQUIRE(mentions(result.unsupported, "primitive 0: more than four"));
   const std::vector<float> &j = item->getJoints();
   const std::vector<float> &w = item->getWeights();
   REQUIRE(j[0] == 1.0f);

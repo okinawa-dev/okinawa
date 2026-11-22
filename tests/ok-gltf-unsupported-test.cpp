@@ -196,11 +196,13 @@ TEST_CASE("Files that cannot be imported say why", "[gltf-unsupported]") {
   testRemoveDir(dir);
 }
 
-TEST_CASE("A file that requires an extension the engine lacks is refused",
+TEST_CASE("A file that requires an extension that changes its data is refused",
           "[gltf-unsupported]") {
-  std::string extension = GENERATE(std::string("EXT_meshopt_compression"),
-                                   std::string("KHR_draco_mesh_compression"),
-                                   std::string("KHR_texture_basisu"));
+  std::string extension = GENERATE(
+      std::string("EXT_meshopt_compression"),
+      std::string("KHR_draco_mesh_compression"),
+      std::string("KHR_texture_basisu"), std::string("EXT_texture_webp"),
+      std::string("EXT_texture_avif"), std::string("ACME_vertex_compression"));
   TestGLFWContext context;
   std::string     dir = testFreshDir("gltf-required");
   TestGltf        g;
@@ -220,6 +222,39 @@ TEST_CASE("A file that requires an extension the engine lacks is refused",
   REQUIRE(result.item == nullptr);
   REQUIRE(result.error.find(extension) != std::string::npos);
   REQUIRE(result.error.find("requires") != std::string::npos);
+  testRemoveDir(dir);
+}
+
+TEST_CASE("A file that requires an extension that only changes how it is "
+          "drawn is imported, and the extension listed",
+          "[gltf-unsupported]") {
+  std::string     extension = GENERATE(std::string("KHR_texture_transform"),
+                                       std::string("KHR_materials_unlit"),
+                                       std::string("KHR_lights_punctual"));
+  TestGLFWContext context;
+  std::string     dir = testFreshDir("gltf-required-drawn");
+  TestGltf        g;
+  nlohmann::json  primitive;
+  primitive["attributes"]["POSITION"] = g.addFloats(triangle(0), "VEC3", 3);
+  nlohmann::json mesh;
+  mesh["primitives"] = nlohmann::json::array({primitive});
+  g.addMesh(mesh);
+  nlohmann::json node;
+  node["mesh"] = 0;
+  g.addNode(node, -1);
+  g.doc["extensionsUsed"]     = nlohmann::json::array({extension});
+  g.doc["extensionsRequired"] = nlohmann::json::array({extension});
+  REQUIRE(g.writeGlb(dir + "/styled.glb"));
+  OkGltfImporter::Result result;
+  REQUIRE(OkGltfImporter::importFile(dir + "/styled.glb", &result));
+  REQUIRE(result.item != nullptr);
+  REQUIRE(mentions(result.unsupported, "required extension '" + extension +
+                                           "' is not supported: drawn "
+                                           "without it"));
+  // Named once, not again as merely "ignored".
+  REQUIRE_FALSE(
+      mentions(result.unsupported, "extension '" + extension + "' ignored"));
+  delete result.item;
   testRemoveDir(dir);
 }
 

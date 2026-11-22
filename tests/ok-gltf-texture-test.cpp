@@ -338,6 +338,16 @@ TEST_CASE("Image URIs: file:// and absolute paths load, undecodable files "
     REQUIRE_FALSE(result.item->getRangeTextureName(0).empty());
     delete result.item;
   }
+  SECTION("file://localhost/ URI") {
+    TestGltf g;
+    addTexturedTriangle(&g, g.addImageUri("file://localhost" + image));
+    REQUIRE(g.writeGltf(dir + "/d.gltf"));
+    OkGltfImporter::Result result;
+    REQUIRE(OkGltfImporter::importFile(dir + "/d.gltf", &result));
+    REQUIRE(result.unsupported.empty());
+    REQUIRE_FALSE(result.item->getRangeTextureName(0).empty());
+    delete result.item;
+  }
   SECTION("a file that is not an image") {
     std::vector<unsigned char> junk = {'n', 'o', 't', ' ', 'a',
                                        ' ', 'p', 'n', 'g'};
