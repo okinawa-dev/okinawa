@@ -22,8 +22,9 @@
  * with setTexture() or loadTextureFromFile() as with any OkItem;
  * without one the quad renders with the flat fill colour.
  *
- * A billboard is expected to live at scene root (not attached under a
- * transformed parent).
+ * Under a transformed parent it still faces the camera: the facing is
+ * set as a world rotation (setWorldRotation), and the camera offset is
+ * worked in the world from the local anchor the parent carries.
  */
 class OkBillboard : public OkItem {
 protected:
@@ -33,9 +34,11 @@ protected:
   float cameraOffset;  // depth bias toward the camera, metres
   // Position as set by the caller (the offset is applied on top), and
   // the position this class last wrote, so a move can be told apart.
+  // Both local, like setPosition.
   std::array<float, 3> anchor;
   std::array<float, 3> applied;
   bool                 anchorValid;
+  OkPoint              anchorInWorld() const;
 
 public:
   OkBillboard(const std::string &name, float width, float height);

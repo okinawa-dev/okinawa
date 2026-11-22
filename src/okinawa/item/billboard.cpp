@@ -63,37 +63,45 @@ void OkBillboard::stepSelf(float dt) {
   if (cam == nullptr) {
     return;
   }
+  // The camera's rotation is a world one, and so is the facing it gives:
+  // under a turned parent a local one would be turned twice.
   const OkRotation &cr = cam->getRotation();
-  setRotation(OkRotation(cr.getPitch(), cr.getYaw(), 0.0f));
+  setWorldRotation(OkRotation(cr.getPitch(), cr.getYaw(), 0.0f));
 
   // Camera offset (see setCameraOffset): pull the quad toward the
   // camera along the view ray. The anchor is captured the first time,
   // so the offset is recomputed from it every frame instead of
   // accumulating (which would send the quad flying at the lens).
+  //
+  // The anchor and the position last written are LOCAL, what the
+  // caller's setPosition sets, and compared as such: a parent that
+  // moves carries the anchor along and is not taken for the caller
+  // moving the billboard. The offset itself is worked in the world,
+  // where the camera is.
   if (cameraOffset > 0.0f) {
-    OkPoint p = getPosition();
     // Re-anchor whenever the caller moved us (the current position is
     // not the one we wrote last frame), so setPosition keeps meaning
     // "the anchor" for the owner of the billboard.
-    if (!anchorValid || std::fabs(p.x() - applied[0]) > 1e-4f ||
-        std::fabs(p.y() - applied[1]) > 1e-4f ||
-        std::fabs(p.z() - applied[2]) > 1e-4f) {
-      anchor[0]   = p.x();
-      anchor[1]   = p.y();
-      anchor[2]   = p.z();
+    if (!anchorValid || std::fabs(position.x() - applied[0]) > 1e-4f ||
+        std::fabs(position.y() - applied[1]) > 1e-4f ||
+        std::fabs(position.z() - applied[2]) > 1e-4f) {
+      anchor[0]   = position.x();
+      anchor[1]   = position.y();
+      anchor[2]   = position.z();
       anchorValid = true;
     }
+    OkPoint a  = anchorInWorld();
     OkPoint c  = cam->getPosition();
-    float   dx = c.x() - anchor[0];
-    float   dy = c.y() - anchor[1];
-    float   dz = c.z() - anchor[2];
+    float   dx = c.x() - a.x();
+    float   dy = c.y() - a.y();
+    float   dz = c.z() - a.z();
     float   d  = std::sqrt(dx * dx + dy * dy + dz * dz);
     if (d > 1e-4f) {
-      float k    = cameraOffset / d;
-      applied[0] = anchor[0] + dx * k;
-      applied[1] = anchor[1] + dy * k;
-      applied[2] = anchor[2] + dz * k;
-      setPosition(applied[0], applied[1], applied[2]);
+      float k = cameraOffset / d;
+      setWorldPosition(OkPoint(a.x() + dx * k, a.y() + dy * k, a.z() + dz * k));
+      applied[0] = position.x();
+      applied[1] = position.y();
+      applied[2] = position.z();
     }
   }
 
@@ -101,8 +109,7 @@ void OkBillboard::stepSelf(float dt) {
   // the camera distance so a quad near the lens vanishes instead of
   // filling the screen.
   if (proximityFade > 0.0f) {
-    OkPoint p =
-        anchorValid ? OkPoint(anchor[0], anchor[1], anchor[2]) : getPosition();
+    OkPoint p  = anchorValid ? anchorInWorld() : getPosition();
     OkPoint c  = cam->getPosition();
     float   dx = p.x() - c.x();
     float   dy = p.y() - c.y();
@@ -113,6 +120,21 @@ void OkBillboard::stepSelf(float dt) {
     f          = std::min(f, 1.0f);
     material.tint[3] = baseAlpha * f;
   }
+}
+
+/**
+ * @brief Where the anchor (a local position) is in the world.
+ *
+ * Unparented the anchor itself, exactly.
+ */
+OkPoint OkBillboard::anchorInWorld() const {
+  OkPoint local(anchor[0], anchor[1], anchor[2]);
+  if (getParent() == nullptr) {
+    return local;
+  }
+  glm::vec4 world =
+      getParent()->getTransformMatrix() * glm::vec4(local.toVec3(), 1.0f);
+  return OkPoint(world.x, world.y, world.z);
 }
 
 /**
