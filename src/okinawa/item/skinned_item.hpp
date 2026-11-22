@@ -91,6 +91,30 @@ public:
   const std::vector<glm::mat4> &getSkinMatrices() const {
     return skinMatrices;
   }
+  /** @brief Every bone's world transform (item space), as last posed. */
+  const std::vector<glm::mat4> &getBoneTransforms() const {
+    return boneWorld;
+  }
+
+  /**
+   * @brief Hang an object from a bone: it becomes a child of this item
+   *        and is placed, every time the item is posed, where the bone is.
+   *
+   * For props held at a socket joint (a weapon at `handslot.r`). The
+   * object is not owned: delete it as before; a deleted or re-parented
+   * object is forgotten at the next pose.
+   *
+   * @param keepScale false drops the bone's scale, so a prop modelled in
+   *        scene units keeps its size on a rig whose bones carry an
+   *        armature's scale; true keeps the whole bone transform.
+   * @return false for a null object or a bone the skeleton does not have.
+   */
+  bool attachToBone(OkObject *object, const std::string &bone, bool keepScale);
+  /** @brief Take an object off its bone and off this item. */
+  void detachFromBone(OkObject *object);
+  int  getBoneAttachmentCount() const {
+    return static_cast<int>(attachments.size());
+  }
 
   long getVertexCount() const {
     return numVertices / VERTEX_STRIDE;
@@ -140,6 +164,16 @@ private:
   // they have to be pointed again (new geometry since).
   GLuint skinVao;
   bool   skinDirty;
+
+  struct BoneAttachment {
+    OkObject *object;
+    int       bone;
+    bool      keepScale;
+  };
+  void                        placeAttachments();
+  bool                        isOwnChild(const OkObject *object) const;
+  std::vector<glm::mat4>      boneWorld;
+  std::vector<BoneAttachment> attachments;
 };
 
 #endif

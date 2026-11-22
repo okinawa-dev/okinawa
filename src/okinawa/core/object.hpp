@@ -28,6 +28,10 @@ protected:
   OkPoint    position;
   OkRotation rotation;
   OkPoint    scaling;
+  // When set, the local transform is this matrix and position, rotation
+  // and scaling are not read (see setLocalMatrix).
+  bool      useLocalMatrix;
+  glm::mat4 localMatrixOverride;
 
   // Physics
   OkPoint speed;
@@ -189,6 +193,21 @@ public:
 
   // Transform matrix
   glm::mat4 getTransformMatrix() const;
+
+  /**
+   * @brief Place this object, inside its parent, by a matrix.
+   *
+   * For a placement that position, Euler rotation and scale cannot say
+   * exactly: a bone's transform, a node read from a file. While set, the
+   * three are kept but not read; getPosition() reports where the matrix
+   * puts the object.
+   */
+  void setLocalMatrix(const glm::mat4 &matrix);
+  /** @brief Go back to position, rotation and scale. */
+  void clearLocalMatrix();
+  bool hasLocalMatrix() const {
+    return useLocalMatrix;
+  }
 
   // Final transform update that enforces hierarchy
   virtual void updateTransform() final;

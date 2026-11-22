@@ -20,14 +20,16 @@ OkObject::OkObject(const std::string &name) {
   // Direct assignment - string will handle copying internally
   this->name = name;
 
-  position = OkPoint(0.0f, 0.0f, 0.0f);
-  scaling  = OkPoint(1.0f, 1.0f, 1.0f);
-  speed    = OkPoint(0.0f, 0.0f, 0.0f);
-  maxVel   = 0.0f;
-  accel    = 0.0f;
-  vRot     = OkPoint(0.0f, 0.0f, 0.0f);
-  maxVRot  = OkPoint(0.0f, 0.0f, 0.0f);
-  accelRot = OkPoint(0.0f, 0.0f, 0.0f);
+  position            = OkPoint(0.0f, 0.0f, 0.0f);
+  scaling             = OkPoint(1.0f, 1.0f, 1.0f);
+  useLocalMatrix      = false;
+  localMatrixOverride = glm::mat4(1.0f);
+  speed               = OkPoint(0.0f, 0.0f, 0.0f);
+  maxVel              = 0.0f;
+  accel               = 0.0f;
+  vRot                = OkPoint(0.0f, 0.0f, 0.0f);
+  maxVRot             = OkPoint(0.0f, 0.0f, 0.0f);
+  accelRot            = OkPoint(0.0f, 0.0f, 0.0f);
 
   _parent      = nullptr;
   _firstChild  = nullptr;
@@ -61,6 +63,9 @@ OkObject::~OkObject() {
  * @return The world position of the object.
  */
 OkPoint OkObject::getPosition() const {
+  if (useLocalMatrix) {
+    return OkPoint(glm::vec3(getTransformMatrix()[3]));
+  }
   if (_parent) {
     // Transform local position by parent's transform
     OkPoint worldPos = _parent->getRotation().transformPoint(position);
@@ -243,16 +248,20 @@ glm::mat4 OkObject::getTransformMatrix() const {
   // First build local transform in correct order
   glm::mat4 localMatrix(1.0f);
 
-  // 1. First translate (move to position)
-  localMatrix = glm::translate(
-      localMatrix, glm::vec3(position.x(), position.y(), position.z()));
+  if (useLocalMatrix) {
+    localMatrix = localMatrixOverride;
+  } else {
+    // 1. First translate (move to position)
+    localMatrix = glm::translate(
+        localMatrix, glm::vec3(position.x(), position.y(), position.z()));
 
-  // 2. Then rotate (around position)
-  localMatrix = localMatrix * rotation.getMatrix();
+    // 2. Then rotate (around position)
+    localMatrix = localMatrix * rotation.getMatrix();
 
-  // 3. Finally scale (from position)
-  localMatrix =
-      glm::scale(localMatrix, glm::vec3(scaling.x(), scaling.y(), scaling.z()));
+    // 3. Finally scale (from position)
+    localMatrix = glm::scale(localMatrix,
+                             glm::vec3(scaling.x(), scaling.y(), scaling.z()));
+  }
 
   // Apply parent transform if exists (parent * local for proper inheritance)
   if (_parent) {
@@ -260,6 +269,16 @@ glm::mat4 OkObject::getTransformMatrix() const {
   }
 
   return localMatrix;
+}
+
+void OkObject::setLocalMatrix(const glm::mat4 &matrix) {
+  localMatrixOverride = matrix;
+  useLocalMatrix      = true;
+}
+
+void OkObject::clearLocalMatrix() {
+  useLocalMatrix      = false;
+  localMatrixOverride = glm::mat4(1.0f);
 }
 
 // Final transform update that enforces hierarchy

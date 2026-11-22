@@ -1,0 +1,148 @@
+// tests/ok-bone-attach-test.cpp
+#include "okinawa/importers/gltf.hpp"
+#include "okinawa/item/item.hpp"
+#include "okinawa/item/skinned_item.hpp"
+#include "test-gltf.hpp"
+#include "test-opengl.hpp"
+#include <array>
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
+#include <string>
+
+using Catch::Matchers::WithinAbs;
+
+namespace {
+
+  const float CLOSE   = 1e-3f;
+  const float HALF_PI = 1.57079632679f;
+
+  OkItem *prop(const std::string &name) {
+    std::array<float, 15> tri = {0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1};
+    std::array<unsigned int, 3> faces = {0, 1, 2};
+    return new OkItem(name, tri.data(), static_cast<long>(tri.size()),
+                      faces.data(), static_cast<long>(faces.size()));
+  }
+
+  glm::vec3 origin(const OkObject &object) {
+    return glm::vec3(object.getTransformMatrix()[3]);
+  }
+
+  OkSkinnedItem *imported(const TestGltf &scene, const std::string &dir,
+                          OkGltfImporter::Result *result) {
+    REQUIRE(scene.writeGlb(dir + "/rig.glb"));
+    REQUIRE(OkGltfImporter::importFile(dir + "/rig.glb", result));
+    OkSkinnedItem *item = dynamic_cast<OkSkinnedItem *>(result->item);
+    REQUIRE(item != nullptr);
+    item->updateTransform();
+    return item;
+  }
+
+}  // namespace
+
+TEST_CASE("An object can be placed by a matrix instead of its TRS",
+          "[bone-attach]") {
+  TestGLFWContext context;
+  OkItem         *parent = prop("parent");
+  OkItem         *child  = prop("child");
+  parent->setPosition(10.0f, 0.0f, 0.0f);
+  parent->attach(child);
+  child->setPosition(5.0f, 5.0f, 5.0f);
+  child->setLocalMatrix(
+      glm::translate(glm::mat4(1.0f), glm::vec3(1.0f, 2.0f, 3.0f)));
+  REQUIRE(child->hasLocalMatrix());
+  REQUIRE_THAT(origin(*child).x, WithinAbs(11.0f, CLOSE));
+  REQUIRE_THAT(child->getPosition().y(), WithinAbs(2.0f, CLOSE));
+  child->clearLocalMatrix();
+  REQUIRE_THAT(origin(*child).x, WithinAbs(15.0f, CLOSE));
+  delete child;
+  delete parent;
+}
+
+TEST_CASE("A prop hung from a joint follows it as the item is posed",
+          "[bone-attach]") {
+  TestGLFWContext        context;
+  std::string            dir = testFreshDir("bone-attach-pose");
+  OkGltfImporter::Result result;
+  OkSkinnedItem         *rig   = imported(testTPoseRig(), dir, &result);
+  OkItem                *sword = prop("sword");
+  REQUIRE(rig->attachToBone(sword, "handslot.r", false));
+  REQUIRE(sword->getParent() == rig);
+  REQUIRE_THAT(origin(*sword).y, WithinAbs(0.9f, CLOSE));
+
+  OkPose pose = rig->getSkeleton().restPose();
+  pose.rotations[static_cast<size_t>(rig->getSkeleton().findBone("hand.r"))] =
+      glm::angleAxis(HALF_PI, glm::vec3(0.0f, 0.0f, 1.0f));
+  REQUIRE(rig->setPose(pose));
+  // The slot hangs 0.1 below the hand; turned a quarter about Z it ends
+  // 0.1 along +x, and the prop's own x axis now points up.
+  REQUIRE_THAT(origin(*sword).x, WithinAbs(0.6f, CLOSE));
+  REQUIRE_THAT(origin(*sword).y, WithinAbs(1.0f, CLOSE));
+  glm::vec3 axisX(sword->getTransformMatrix()[0]);
+  REQUIRE_THAT(axisX.y, WithinAbs(1.0f, CLOSE));
+
+  // Moving the whole item carries the prop with it.
+  rig->setPosition(0.0f, 0.0f, 2.0f);
+  REQUIRE_THAT(origin(*sword).z, WithinAbs(2.0f, CLOSE));
+  delete sword;
+  delete result.item;
+  testRemoveDir(dir);
+}
+
+TEST_CASE("A bone's scale is dropped unless asked for", "[bone-attach]") {
+  TestGLFWContext        context;
+  std::string            dir = testFreshDir("bone-attach-scale");
+  OkGltfImporter::Result result;
+  // The Quaternius-shaped rig: its bones carry the armature's scale 100.
+  OkSkinnedItem *rig   = imported(testSkinnedScene(false, false), dir, &result);
+  OkItem        *plain = prop("plain");
+  OkItem        *stretchy = prop("stretchy");
+  REQUIRE(rig->attachToBone(plain, "Spine", false));
+  REQUIRE(rig->attachToBone(stretchy, "Spine", true));
+  REQUIRE_THAT(origin(*plain).y, WithinAbs(1.0f, CLOSE));
+  REQUIRE_THAT(glm::length(glm::vec3(plain->getTransformMatrix()[0])),
+               WithinAbs(1.0f, CLOSE));
+  REQUIRE_THAT(glm::length(glm::vec3(stretchy->getTransformMatrix()[0])),
+               WithinAbs(100.0f, 0.01f));
+  delete plain;
+  delete stretchy;
+  delete result.item;
+  testRemoveDir(dir);
+}
+
+TEST_CASE("Hanging from a bone that is not there is refused", "[bone-attach]") {
+  TestGLFWContext        context;
+  std::string            dir = testFreshDir("bone-attach-missing");
+  OkGltfImporter::Result result;
+  OkSkinnedItem         *rig   = imported(testTPoseRig(), dir, &result);
+  OkItem                *sword = prop("sword");
+  REQUIRE_FALSE(rig->attachToBone(sword, "tail", false));
+  REQUIRE(sword->getParent() == nullptr);
+  REQUIRE_FALSE(rig->attachToBone(nullptr, "hand.r", false));
+  delete sword;
+  delete result.item;
+  testRemoveDir(dir);
+}
+
+TEST_CASE("A prop deleted or detached is forgotten", "[bone-attach]") {
+  TestGLFWContext        context;
+  std::string            dir = testFreshDir("bone-attach-forget");
+  OkGltfImporter::Result result;
+  OkSkinnedItem         *rig  = imported(testTPoseRig(), dir, &result);
+  OkItem                *gone = prop("gone");
+  OkItem                *kept = prop("kept");
+  REQUIRE(rig->attachToBone(gone, "hand.r", false));
+  REQUIRE(rig->attachToBone(kept, "hand.r", false));
+  delete gone;
+  rig->detachFromBone(kept);
+  REQUIRE(kept->getParent() == nullptr);
+  REQUIRE_FALSE(kept->hasLocalMatrix());
+  // Posing touches neither.
+  REQUIRE(rig->setPose(rig->getSkeleton().restPose()));
+  REQUIRE(rig->getBoneAttachmentCount() == 0);
+  delete kept;
+  delete result.item;
+  testRemoveDir(dir);
+}

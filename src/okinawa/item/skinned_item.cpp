@@ -31,6 +31,14 @@ OkSkinnedItem::OkSkinnedItem(const std::string &name) : OkItem(name) {
 }
 
 OkSkinnedItem::~OkSkinnedItem() {
+  // The objects outlive this item: they go back to being placed by
+  // their own position, rotation and scale.
+  for (size_t i = 0; i < attachments.size(); i++) {
+    if (isOwnChild(attachments[i].object)) {
+      attachments[i].object->clearLocalMatrix();
+    }
+  }
+  attachments.clear();
   if (skinVbo != 0) {
     glDeleteBuffers(1, &skinVbo);
     skinVbo = 0;
@@ -165,16 +173,16 @@ bool OkSkinnedItem::setPose(const OkPose &newPose) {
 }
 
 void OkSkinnedItem::updateSkinMatrices() {
-  std::vector<glm::mat4> world;
-  if (!skeleton.worldTransforms(pose, &world) ||
-      world.size() != inverseBind.size()) {
+  if (!skeleton.worldTransforms(pose, &boneWorld) ||
+      boneWorld.size() != inverseBind.size()) {
     skinMatrices.clear();
     return;
   }
-  skinMatrices.assign(world.size(), glm::mat4(1.0f));
-  for (size_t i = 0; i < world.size(); i++) {
-    skinMatrices[i] = world[i] * inverseBind[i];
+  skinMatrices.assign(boneWorld.size(), glm::mat4(1.0f));
+  for (size_t i = 0; i < boneWorld.size(); i++) {
+    skinMatrices[i] = boneWorld[i] * inverseBind[i];
   }
+  placeAttachments();
 }
 
 glm::vec3 OkSkinnedItem::skinPoint(const glm::vec3 &point,
@@ -302,4 +310,74 @@ void OkSkinnedItem::drawSelf() {
   if (skinning) {
     glUniform1i(skinnedLoc, 0);
   }
+}
+
+bool OkSkinnedItem::isOwnChild(const OkObject *object) const {
+  for (OkObject *child = getFirstChild(); child != nullptr;
+       child           = child->getNextSibling()) {
+    if (child == object) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool OkSkinnedItem::attachToBone(OkObject *object, const std::string &bone,
+                                 bool keepScale) {
+  int index = skeleton.findBone(bone);
+  if (object == nullptr || index < 0) {
+    OkLogger::error("SkinnedItem", "'" + name + "' has no bone '" + bone +
+                                       "' to hang an object from");
+    return false;
+  }
+  detachFromBone(object);
+  attach(object);
+  BoneAttachment attachment;
+  attachment.object    = object;
+  attachment.bone      = index;
+  attachment.keepScale = keepScale;
+  attachments.push_back(attachment);
+  placeAttachments();
+  return true;
+}
+
+void OkSkinnedItem::detachFromBone(OkObject *object) {
+  for (size_t i = 0; i < attachments.size(); i++) {
+    if (attachments[i].object == object) {
+      attachments.erase(attachments.begin() + static_cast<long>(i));
+      if (isOwnChild(object)) {
+        object->clearLocalMatrix();
+        object->detachFromParent();
+      }
+      return;
+    }
+  }
+}
+
+void OkSkinnedItem::placeAttachments() {
+  std::vector<BoneAttachment> alive;
+  for (size_t i = 0; i < attachments.size(); i++) {
+    // An object deleted (it unlinks itself) or moved elsewhere is no
+    // longer this item's child: forget it rather than touch it.
+    if (!isOwnChild(attachments[i].object)) {
+      continue;
+    }
+    alive.push_back(attachments[i]);
+    size_t bone = static_cast<size_t>(attachments[i].bone);
+    if (bone >= boneWorld.size()) {
+      continue;
+    }
+    glm::mat4 place = boneWorld[bone];
+    if (!attachments[i].keepScale) {
+      for (int axis = 0; axis < 3; axis++) {
+        glm::vec3 column(place[axis]);
+        float     length = glm::length(column);
+        if (length > 1e-8f) {
+          place[axis] = glm::vec4(column / length, 0.0f);
+        }
+      }
+    }
+    attachments[i].object->setLocalMatrix(place);
+  }
+  attachments = alive;
 }
