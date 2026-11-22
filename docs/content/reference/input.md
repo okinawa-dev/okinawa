@@ -86,9 +86,10 @@ working in another window would otherwise take every click from an
 agent driving this one (`OkInjectedPointer::physicalMoveEnds`). With the
 cursor captured the place reported is virtual and unbounded, so a move
 past the window's edge does not end a drive; capture is the person's own
-mouse-look, which an agent's drive does not meet in practice. A hand on the desk beats
-anything driving from outside, and an application that trusted a latch
-here leaves the person at the window with a mouse that does nothing.
+mouse-look, which an agent's drive does not meet in practice. A hand on
+the desk beats anything driving from outside, and an application that
+trusted a latch here leaves the person at the window with a mouse that
+does nothing.
 
 ### An application gate is not somebody being held out
 
