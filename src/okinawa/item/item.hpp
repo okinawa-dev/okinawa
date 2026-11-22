@@ -310,6 +310,14 @@ public:
   const float *getVertexData() const {
     return vertices;
   }
+  /**
+   * @brief The indices as the item stores them, three per triangle in
+   *        drawing order (getIndexCount() of them; null before any
+   *        geometry). Read-only, like getVertexData().
+   */
+  const unsigned int *getIndexData() const {
+    return indices;
+  }
   /** @brief How many floats getVertexData() holds (eight a vertex). */
   long getVertexFloatCount() const {
     return numVertices;

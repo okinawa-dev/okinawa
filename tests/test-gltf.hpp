@@ -12,6 +12,7 @@
 #include <nlohmann/json.hpp>
 #include <string>
 #include <system_error>
+#include <unistd.h>
 #include <vector>
 
 /**
@@ -98,6 +99,30 @@ public:
     return static_cast<int>(doc["accessors"].size()) - 1;
   }
 
+  /** @brief Indices as unsigned shorts. */
+  int addIndices16(const std::vector<unsigned short> &values) {
+    int view = addView(values.data(), values.size() * sizeof(unsigned short));
+    nlohmann::json accessor;
+    accessor["bufferView"]    = view;
+    accessor["componentType"] = 5123;  // UNSIGNED_SHORT
+    accessor["count"]         = values.size();
+    accessor["type"]          = "SCALAR";
+    doc["accessors"].push_back(accessor);
+    return static_cast<int>(doc["accessors"].size()) - 1;
+  }
+
+  /** @brief Indices as unsigned bytes. */
+  int addIndices8(const std::vector<unsigned char> &values) {
+    int            view = addView(values.data(), values.size());
+    nlohmann::json accessor;
+    accessor["bufferView"]    = view;
+    accessor["componentType"] = 5121;  // UNSIGNED_BYTE
+    accessor["count"]         = values.size();
+    accessor["type"]          = "SCALAR";
+    doc["accessors"].push_back(accessor);
+    return static_cast<int>(doc["accessors"].size()) - 1;
+  }
+
   /** @brief JOINTS_0 as unsigned shorts, four per vertex. */
   int addJoints(const std::vector<unsigned short> &values) {
     int view = addView(values.data(), values.size() * sizeof(unsigned short));
@@ -171,32 +196,45 @@ public:
     return addTexture(image);
   }
 
-  /** @brief Write `name.gltf` and `name.bin` next to it. */
+  /**
+   * @brief Write `name.gltf` and `name.bin` next to it. With no binary
+   *        data there is no buffer and no .bin (glTF wants a buffer's
+   *        byteLength to be at least 1).
+   */
   bool writeGltf(const std::string &gltfPath) const {
     std::filesystem::path file(gltfPath);
     std::string           binName = file.stem().string() + ".bin";
     nlohmann::json        out     = doc;
-    nlohmann::json        buffer;
-    buffer["uri"]        = binName;
-    buffer["byteLength"] = bin.size();
-    out["buffers"]       = nlohmann::json::array();
-    out["buffers"].push_back(buffer);
-    std::ofstream binFile((file.parent_path() / binName).string().c_str(),
-                          std::ios::binary | std::ios::trunc);
-    binFile.write(reinterpret_cast<const char *>(bin.data()),
-                  static_cast<std::streamsize>(bin.size()));
+    bool                  binOk   = true;
+    if (!bin.empty()) {
+      nlohmann::json buffer;
+      buffer["uri"]        = binName;
+      buffer["byteLength"] = bin.size();
+      out["buffers"]       = nlohmann::json::array();
+      out["buffers"].push_back(buffer);
+      std::ofstream binFile((file.parent_path() / binName).string().c_str(),
+                            std::ios::binary | std::ios::trunc);
+      binFile.write(reinterpret_cast<const char *>(bin.data()),
+                    static_cast<std::streamsize>(bin.size()));
+      binOk = static_cast<bool>(binFile);
+    }
     std::ofstream text(gltfPath.c_str(), std::ios::binary | std::ios::trunc);
     text << out.dump(2);
-    return static_cast<bool>(binFile) && static_cast<bool>(text);
+    return binOk && static_cast<bool>(text);
   }
 
-  /** @brief Write one .glb: header, JSON chunk, binary chunk. */
+  /**
+   * @brief Write one .glb: header, JSON chunk, binary chunk. With no
+   *        binary data there is no buffer and no binary chunk.
+   */
   bool writeGlb(const std::string &path) const {
     nlohmann::json out = doc;
-    nlohmann::json buffer;
-    buffer["byteLength"] = bin.size();
-    out["buffers"]       = nlohmann::json::array();
-    out["buffers"].push_back(buffer);
+    if (!bin.empty()) {
+      nlohmann::json buffer;
+      buffer["byteLength"] = bin.size();
+      out["buffers"]       = nlohmann::json::array();
+      out["buffers"].push_back(buffer);
+    }
     std::string json = out.dump();
     while (json.size() % 4 != 0) {
       json += ' ';
@@ -205,8 +243,11 @@ public:
     while (body.size() % 4 != 0) {
       body.push_back(0);
     }
-    uint32_t total =
-        static_cast<uint32_t>(12 + 8 + json.size() + 8 + body.size());
+    size_t binChunk = 0;
+    if (!body.empty()) {
+      binChunk = 8 + body.size();
+    }
+    uint32_t total = static_cast<uint32_t>(12 + 8 + json.size() + binChunk);
     std::ofstream file(path.c_str(), std::ios::binary | std::ios::trunc);
     putU32(file, 0x46546C67u);  // "glTF"
     putU32(file, 2u);
@@ -214,10 +255,12 @@ public:
     putU32(file, static_cast<uint32_t>(json.size()));
     putU32(file, 0x4E4F534Au);  // "JSON"
     file.write(json.data(), static_cast<std::streamsize>(json.size()));
-    putU32(file, static_cast<uint32_t>(body.size()));
-    putU32(file, 0x004E4942u);  // "BIN\0"
-    file.write(reinterpret_cast<const char *>(body.data()),
-               static_cast<std::streamsize>(body.size()));
+    if (!body.empty()) {
+      putU32(file, static_cast<uint32_t>(body.size()));
+      putU32(file, 0x004E4942u);  // "BIN\0"
+      file.write(reinterpret_cast<const char *>(body.data()),
+                 static_cast<std::streamsize>(body.size()));
+    }
     return static_cast<bool>(file);
   }
 
@@ -244,11 +287,21 @@ private:
   }
 };
 
-/** @brief A fresh, empty directory under the system's temporary one. */
+/**
+ * @brief A fresh, empty directory under the system's temporary one.
+ *
+ * Unique per process and per call (the process id and a counter are in
+ * its name), so two test runs at once, or two calls with the same name,
+ * never share or remove each other's files.
+ */
 inline std::string testFreshDir(const std::string &name) {
-  std::filesystem::path dir =
-      std::filesystem::temp_directory_path() / ("okinawa-test-" + name);
-  std::error_code err;
+  static int  calls = 0;
+  std::string unique =
+      std::to_string(static_cast<long>(getpid())) + "-" + std::to_string(calls);
+  calls++;
+  std::filesystem::path dir = std::filesystem::temp_directory_path() /
+                              ("okinawa-test-" + name + "-" + unique);
+  std::error_code       err;
   std::filesystem::remove_all(dir, err);
   std::filesystem::create_directories(dir, err);
   return dir.string();

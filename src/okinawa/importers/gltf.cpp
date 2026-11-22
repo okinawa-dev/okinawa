@@ -262,9 +262,10 @@ namespace {
   }
 
   // Base colour and alpha mode only. `doubleSided` and the texture's
-  // sampler (filters, wrapping) are ignored on purpose: the engine draws
-  // both sides of an item anyway (previews and the pixel pass cull
-  // nothing), and the pixel pass samples the base mip level with the
+  // sampler (filters, wrapping) are ignored on purpose. The world pass
+  // culls back faces (every mesh is single-sided there), but previews
+  // and the pixel pass cull nothing, which is where imported models are
+  // drawn; and the pixel pass samples the base mip level with the
   // texture's own filter, so a sampler in the file would change nothing
   // a sprite shows.
   OkMaterial GltfBuilder::materialFor(const cgltf_material *source) {
@@ -298,8 +299,11 @@ namespace {
     std::string where     = "mesh '" +
                             nameOr(node->mesh->name, "mesh" + meshIndex) +
                             "' primitive " + std::to_string(index);
-    if (primitive->type != cgltf_primitive_type_triangles) {
-      note(where + ": only triangle lists are supported, skipped");
+    bool        isList    = primitive->type == cgltf_primitive_type_triangles;
+    bool isStrip = primitive->type == cgltf_primitive_type_triangle_strip;
+    bool isFan   = primitive->type == cgltf_primitive_type_triangle_fan;
+    if (!isList && !isStrip && !isFan) {
+      note(where + ": points and lines are not drawn, skipped");
       return;
     }
     if (primitive->has_draco_mesh_compression) {
@@ -358,22 +362,68 @@ namespace {
     std::vector<float> uv;
     bool hasUv = readFloats(uvs, 2, &uv) && uv.size() == count * 2;
 
-    std::vector<unsigned int> indices;
+    // The corners as the file lists them, then as a triangle list.
+    std::vector<unsigned int> listed;
     if (primitive->indices != nullptr) {
-      for (size_t i = 0; i < primitive->indices->count; i++) {
-        cgltf_size v = cgltf_accessor_read_index(primitive->indices, i);
-        if (v >= count) {
+      const cgltf_accessor *list = primitive->indices;
+      // cgltf reads neither sparse indices nor a view without data: both
+      // come back as zeros, which would draw nothing that is in the file.
+      if (list->is_sparse) {
+        note(where + ": sparse index data is not supported, skipped");
+        return;
+      }
+      if (list->buffer_view == nullptr ||
+          cgltf_buffer_view_data(list->buffer_view) == nullptr) {
+        note(where + ": its indices have no data, skipped");
+        return;
+      }
+      listed.assign(list->count, 0u);
+      if (!listed.empty() && cgltf_accessor_unpack_indices(
+                                 list, listed.data(), sizeof(unsigned int),
+                                 listed.size()) != listed.size()) {
+        note(where + ": its indices cannot be read, skipped");
+        return;
+      }
+      for (size_t i = 0; i < listed.size(); i++) {
+        if (listed[i] >= count) {
           note(where + ": an index points past the vertices, skipped");
           return;
         }
-        indices.push_back(static_cast<unsigned int>(v));
       }
     } else {
       for (size_t i = 0; i < count; i++) {
-        indices.push_back(static_cast<unsigned int>(i));
+        listed.push_back(static_cast<unsigned int>(i));
       }
     }
-    indices.resize(indices.size() - indices.size() % 3);
+    std::vector<unsigned int> indices;
+    if (isList) {
+      if (listed.size() % 3 != 0) {
+        note(where + ": its corner count is not a multiple of three (an "
+                     "invalid file), the leftover dropped");
+      }
+      indices.assign(listed.begin(),
+                     listed.begin() +
+                         static_cast<long>(listed.size() - listed.size() % 3));
+    } else if (isStrip) {
+      // Every other triangle of a strip is listed the other way round;
+      // swapping its last two corners keeps them all facing one side.
+      for (size_t i = 0; i + 2 < listed.size(); i++) {
+        indices.push_back(listed[i]);
+        if (i % 2 == 0) {
+          indices.push_back(listed[i + 1]);
+          indices.push_back(listed[i + 2]);
+        } else {
+          indices.push_back(listed[i + 2]);
+          indices.push_back(listed[i + 1]);
+        }
+      }
+    } else {
+      for (size_t i = 1; i + 1 < listed.size(); i++) {
+        indices.push_back(listed[0]);
+        indices.push_back(listed[i]);
+        indices.push_back(listed[i + 1]);
+      }
+    }
     if (indices.empty()) {
       note(where + ": not one whole triangle, skipped");
       return;
@@ -407,7 +457,21 @@ namespace {
         place = nodeWorld(node);
       }
     }
-    glm::mat3 normalPlace = glm::transpose(glm::inverse(glm::mat3(place)));
+    // A mirroring transform (a negative scale) turns every triangle
+    // inside out: swap two corners so the front faces stay in front.
+    glm::mat3 linear      = glm::mat3(place);
+    float     determinant = glm::determinant(linear);
+    if (determinant < 0.0f) {
+      for (size_t i = 0; i + 2 < indices.size(); i += 3) {
+        std::swap(indices[i + 1], indices[i + 2]);
+      }
+    }
+    // Normals go through the inverse transpose; a flattening transform
+    // (a zero scale) has none, and its own linear part stands in.
+    glm::mat3 normalPlace = linear;
+    if (determinant != 0.0f && std::isfinite(determinant)) {
+      normalPlace = glm::transpose(glm::inverse(linear));
+    }
     // Not `?:` between the two members: that would bind one by reference,
     // and OkItem defines neither out of class.
     int stride = OkItem::VERTEX_STRIDE_IN;
@@ -433,8 +497,15 @@ namespace {
         glm::vec3 n = normalPlace * glm::vec3(normal[v * 3], normal[v * 3 + 1],
                                               normal[v * 3 + 2]);
         float     length = glm::length(n);
-        if (length > 1e-8f) {
+        if (!(length > 1e-8f) || !std::isfinite(length)) {
+          n = linear *
+              glm::vec3(normal[v * 3], normal[v * 3 + 1], normal[v * 3 + 2]);
+          length = glm::length(n);
+        }
+        if (length > 1e-8f && std::isfinite(length)) {
           n = n / length;
+        } else {
+          n = glm::vec3(0.0f, 1.0f, 0.0f);  // nothing left to point with
         }
         vertices[at + 5] = n.x;
         vertices[at + 6] = n.y;
@@ -595,8 +666,17 @@ bool OkGltfImporter::importFile(const std::string &path, Result *out) {
   }
   cgltf_result loaded = cgltf_load_buffers(&options, data, path.c_str());
   if (loaded != cgltf_result_success) {
-    out->error =
-        "Cannot load the buffers of '" + path + "': " + resultText(loaded);
+    // Name the buffer file that could not be had, not only the .gltf.
+    std::string missing = "";
+    for (size_t b = 0; b < data->buffers_count && missing.empty(); b++) {
+      const cgltf_buffer &buffer = data->buffers[b];
+      if (buffer.data == nullptr && buffer.uri != nullptr &&
+          std::strncmp(buffer.uri, "data:", 5) != 0) {
+        missing = " ('" + std::string(buffer.uri) + "')";
+      }
+    }
+    out->error = "Cannot load the buffers of '" + path + "'" + missing + ": " +
+                 resultText(loaded);
     OkLogger::error("Gltf", out->error);
     cgltf_free(data);
     return false;
