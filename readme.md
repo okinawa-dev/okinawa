@@ -66,6 +66,12 @@ xmake build okinawa_test  # just the tests
 xmake f -m release && xmake
 ```
 
+Builds are incremental only: xmake's build cache (`build.ccache`, on by
+default) is turned off in `xmake.lua`, because it never trims itself and
+grew past 10 GB with agents rebuilding. If full rebuilds ever become
+slow, the usual answer is ccache with a maximum size, not a cache without
+a limit.
+
 ### In-engine MCP server (build option)
 
 The engine ships an optional in-process **MCP server** (`src/okinawa/mcp/`):
