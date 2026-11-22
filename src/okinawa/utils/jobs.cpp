@@ -1,5 +1,6 @@
 #include "jobs.hpp"
 
+#include "../mcp/mcp-internal.hpp"
 #include "logger.hpp"
 
 #include <algorithm>
@@ -54,6 +55,12 @@ namespace {
       nextId      = 1;
       closed      = false;
       tearingDown = false;
+      // The loop's queue and frame clock are function-local statics too.
+      // Reaching them now builds them before this registry, so they are
+      // torn down after it and the destructor below can still stop the
+      // loop.
+      okMcpLoopPending();
+      okMcpFrameWaiters();
     }
 
     // An application that leaves main without OkCore::exit would destroy
@@ -61,12 +68,16 @@ namespace {
     // as OkAsyncLoader's WorkerReaper. Nothing is logged: the logger may
     // already be gone. A destructor that throws during static teardown is
     // the same abort, so whatever shutdown runs into stops here.
+    // The loop is stopped before the joins, as OkCore::exit does: a job
+    // parked in an unbounded runOnLoop or waitFrames is released instead
+    // of hanging the exit, since no frame will ever drain it now.
     ~JobRegistry() {
       {
         std::scoped_lock lock(mutex);
         tearingDown = true;
       }
       try {
+        OkMcp::setLoopActive(false);
         shutdownRegistry(*this, false);
       } catch (...) {  // NOLINT(bugprone-empty-catch)
       }

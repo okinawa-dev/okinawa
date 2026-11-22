@@ -1,3 +1,4 @@
+#include "okinawa/mcp/mcp-internal.hpp"
 #include "okinawa/mcp/mcp-tools.hpp"
 #include "okinawa/utils/jobs.hpp"
 #include "okinawa/utils/logger.hpp"
@@ -327,4 +328,33 @@ TEST_CASE("A job's loop work runs on the thread that drains the loop",
   REQUIRE(loopWorkAnswer == 1);
   std::scoped_lock lock(loopWorkMutex);
   REQUIRE(loopWorkThread == std::this_thread::get_id());
+}
+
+namespace {
+  void parksOnTheLoop(OkJob & /*job*/) {
+    OkMcp::runOnLoop([]() {}, OkMcp::LOOP_WAIT_UNBOUNDED);
+  }
+}  // namespace
+
+// Hidden: what it checks happens after the test, at static teardown. Run it
+// alone, under a time limit; the process must exit instead of hanging:
+//   xmake run okinawa_test "[.jobs-teardown]"
+// A job parked in an unbounded runOnLoop, the loop still active and no
+// OkCore::exit: the registry's destructor joins the job's thread, so it has
+// to stop the loop first or nothing would ever release the wait.
+TEST_CASE("Static teardown releases a job parked in an unbounded loop wait",
+          "[.jobs-teardown]") {
+  OkJobs::shutdown();
+  OkJobs::reopen();
+  OkMcp::resetLoop();
+  OkMcp::setLoopActive(true);
+  int id = OkJobs::start("parked", parksOnTheLoop);
+  REQUIRE(id > 0);
+  std::chrono::steady_clock::time_point limit =
+      std::chrono::steady_clock::now() + std::chrono::seconds(2);
+  while (okMcpLoopPending() < 1 && std::chrono::steady_clock::now() < limit) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  REQUIRE(okMcpLoopPending() == 1);
+  // Left parked on purpose: the registry's destructor must end it.
 }
