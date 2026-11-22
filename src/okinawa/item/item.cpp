@@ -599,6 +599,14 @@ bool OkItem::inOpaquePass() {
   return g_opaquePass;
 }
 
+static unsigned int g_passWhiteTexture = 0;
+void                OkItem::setPassWhiteTexture(unsigned int textureId) {
+  g_passWhiteTexture = textureId;
+}
+unsigned int OkItem::getPassWhiteTexture() {
+  return g_passWhiteTexture;
+}
+
 // The view of the pass being drawn, column-major; the identity until a
 // pass says otherwise.
 static std::array<float, 16> g_passView = {
@@ -1127,6 +1135,12 @@ void OkItem::drawSelf() {
       } else {
         if (hasTexLoc != -1) {
           glUniform1i(hasTexLoc, 0);
+        }
+        // A pass that owns a white texture has it read here, not what the
+        // last textured item left on unit 0 (texture 0, once it is done).
+        if (inOpaquePass() && g_passWhiteTexture != 0) {
+          glActiveTexture(GL_TEXTURE0);
+          glBindTexture(GL_TEXTURE_2D, g_passWhiteTexture);
         }
         if (colorLoc != -1) {
           glUniform4f(colorLoc, fillColor[0], fillColor[1], fillColor[2],

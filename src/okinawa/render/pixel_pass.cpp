@@ -306,6 +306,9 @@ bool OkPixelPass::render(OkRenderTarget &target, const float *viewMatrix,
   // have its pixels taken by whatever is behind it.
   bool previousOpaque = OkItem::inOpaquePass();
   OkItem::setOpaquePass(true);
+  // What an untextured material binds while the surfaces are drawn.
+  unsigned int previousWhite = OkItem::getPassWhiteTexture();
+  OkItem::setPassWhiteTexture(whiteTex);
 
   // 1. What every pixel is.
   glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
@@ -349,9 +352,13 @@ bool OkPixelPass::render(OkRenderTarget &target, const float *viewMatrix,
     if (idLoc != -1) {
       glUniform1f(idLoc, static_cast<float>(id));
     }
+    // Again for every object: a textured item ends by binding texture 0.
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, whiteTex);
     objects[i]->draw();
   }
   OkItem::setOpaquePass(previousOpaque);
+  OkItem::setPassWhiteTexture(previousWhite);
   glBindSampler(0, static_cast<GLuint>(previousSampler));
 
   // 2. How every pixel of the target is coloured.

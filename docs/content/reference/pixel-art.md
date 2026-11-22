@@ -41,8 +41,11 @@ point lights and tint masks belong to a world and are not used.
   models from a 1024 x 1024 one) is then read cell by cell: a pixel between
   two cells takes one of them, never their mix, and the mipmaps never
   average neighbours into a colour that is not in the atlas. An untextured
-  material samples a 1 x 1 white texture the pass binds itself, never
-  texture 0.
+  material samples a 1 x 1 white texture the pass owns, never texture 0:
+  the pass binds it before every object, and since a textured item binds
+  texture 0 when it is done, an untextured item binds it again itself
+  while the pass is on (`OkItem::getPassWhiteTexture()`), a child of a
+  textured item included.
 - **Every material solid.** The pass draws with `OkItem::setOpaquePass(true)`:
   a blended material goes in with blending off and depth writes on, because
   blending would mix the normal and object-id targets with their clear

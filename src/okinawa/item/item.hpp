@@ -456,7 +456,20 @@ public:
    */
   static void setOpaquePass(bool on);
   static bool inOpaquePass();
-  bool        getWireframeGlobal() const {
+  /**
+   * @brief The texture an untextured material binds on unit 0 while the
+   *        opaque pass is on; 0 (the default) binds nothing.
+   *
+   * Set by the pass that owns it (the pixel pass's 1 x 1 white one)
+   * around its draws, and put back after. A program whose sampler reads
+   * texture 0 is an incomplete texture to the driver, even where the
+   * shader does not use the sample, and a textured item leaves texture 0
+   * bound when it is done: the next untextured one would read it.
+   */
+  static void         setPassWhiteTexture(unsigned int textureId);
+  static unsigned int getPassWhiteTexture();
+
+  bool getWireframeGlobal() const {
     return wireframeGlobal;
   }
   void setWireframeColor(float r, float g, float b) {

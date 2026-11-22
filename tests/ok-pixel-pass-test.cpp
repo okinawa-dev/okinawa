@@ -76,6 +76,28 @@ namespace {
     return settings;
   }
 
+  // What is bound on unit 0 when it is drawn, and what the pass says
+  // its white texture is at that moment.
+  class TextureProbe : public OkObject {
+  public:
+    explicit TextureProbe(const std::string &name) : OkObject(name) {
+      this->bound = -1;
+      this->white = 0;
+    }
+
+    GLint        bound;
+    unsigned int white;
+
+  protected:
+    void drawSelf() override {
+      glActiveTexture(GL_TEXTURE0);
+      glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+      white = OkItem::getPassWhiteTexture();
+    }
+    void stepSelf(float) override {}
+    void updateTransformSelf() override {}
+  };
+
 }  // namespace
 
 TEST_CASE("The defaults are three bands, a 1 px outline, 16 colours",
@@ -372,4 +394,54 @@ TEST_CASE("A blended material is drawn solid, lit like any other",
   REQUIRE(pixel[3] == 255);
   REQUIRE_FALSE(OkItem::inOpaquePass());
   delete pane;
+}
+
+TEST_CASE("An untextured item after a textured one samples the white texture",
+          "[pixel-pass]") {
+  TestGLFWContext              context;
+  OkPixelPass                  pass;
+  OkItem                      *tile = quad("tile", 2.0f, -2.0f, 1, 1, 1);
+  std::array<unsigned char, 4> blue = {0, 0, 255, 255};
+  OkTexture                   *texture =
+      OkTextureHandler::getInstance()->createTextureFromRawData(
+          "pixel-pass-blue-2", blue.data(), 1, 1, 4);
+  tile->setTexture("pixel-pass-blue-2", texture);
+  OkTextureHandler::getInstance()->removeReference("pixel-pass-blue-2");
+  // A textured item leaves texture 0 bound when it is done.
+  // 1. The next object of the pass, and 2. an untextured child of a
+  // textured item: both must find the white texture, never texture 0.
+  TextureProbe *afterTile  = new TextureProbe("after-tile");
+  OkItem       *plain      = quad("plain", 1.0f, -1.5f, 0.8f, 0.8f, 0.8f);
+  TextureProbe *afterPlain = new TextureProbe("after-plain");
+  OkItem       *parent     = quad("parent", 0.5f, -1.2f, 1, 1, 1);
+  OkTexture    *parentTex =
+      OkTextureHandler::getInstance()->createTextureFromRawData(
+          "pixel-pass-blue-3", blue.data(), 1, 1, 4);
+  parent->setTexture("pixel-pass-blue-3", parentTex);
+  OkTextureHandler::getInstance()->removeReference("pixel-pass-blue-3");
+  OkItem       *child      = quad("child", 0.25f, -1.1f, 0.8f, 0.8f, 0.8f);
+  TextureProbe *afterChild = new TextureProbe("after-child");
+  parent->attach(child);
+  child->attach(afterChild);
+  plain->attach(afterPlain);
+  std::vector<OkObject *> objects;
+  objects.push_back(tile);
+  objects.push_back(afterTile);
+  objects.push_back(plain);
+  objects.push_back(parent);
+  draw(pass, flat(), objects);
+
+  REQUIRE(afterTile->white != 0);
+  REQUIRE(afterTile->bound == static_cast<GLint>(afterTile->white));
+  REQUIRE(afterPlain->bound == static_cast<GLint>(afterPlain->white));
+  REQUIRE(afterChild->bound == static_cast<GLint>(afterChild->white));
+  // Outside the pass there is none.
+  REQUIRE(OkItem::getPassWhiteTexture() == 0);
+  delete afterChild;
+  delete child;
+  delete parent;
+  delete afterPlain;
+  delete plain;
+  delete afterTile;
+  delete tile;
 }

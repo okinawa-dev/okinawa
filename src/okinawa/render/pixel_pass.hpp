@@ -100,8 +100,9 @@ private:
   GLuint resolveProgram;
   GLuint quadVao;
   GLuint nearestSampler;
-  // On unit 0 while the surfaces are drawn: a material with no texture
-  // does not bind one, and the program's sampler would read texture 0.
+  // On unit 0 while the surfaces are drawn, rebound before each object
+  // and by every untextured item (OkItem::getPassWhiteTexture): the
+  // program's sampler would read texture 0 otherwise.
   GLuint whiteTex;
   GLuint framebuffer;
   GLuint albedoTex;
