@@ -288,6 +288,21 @@ public:
   long getIndexCount() const {
     return numIndices;
   }
+  /**
+   * @brief The vertices as the item stores them: eight floats each,
+   *        x, y, z, u, v, nx, ny, nz (null before any geometry).
+   *
+   * For whoever measures or reads the mesh without keeping a second
+   * copy of it: an importer's tests, a tool computing bounds, a CPU
+   * reference for skinning. Read-only; updateVertexData() changes them.
+   */
+  const float *getVertexData() const {
+    return vertices;
+  }
+  /** @brief How many floats getVertexData() holds (eight a vertex). */
+  long getVertexFloatCount() const {
+    return numVertices;
+  }
   void updateVertexData(float *newVertexData, long newVertexCount);
 
   /**

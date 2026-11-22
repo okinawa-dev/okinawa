@@ -57,6 +57,13 @@ void OkItem::_initDefaults() {
   fadeInverted    = false;
   nearLightCount  = 0;
   nearLightGen    = -1;
+  // No GL objects yet. Every constructor sets these before anything
+  // reads them except the empty one (geometry by addMesh), which used to
+  // leave them holding whatever the heap did -- and _initBuffers deletes
+  // any name that is not zero.
+  VAO = 0;
+  VBO = 0;
+  EBO = 0;
 }
 
 OkItem::OkItem(const std::string &name) : OkObject(name) {
@@ -67,6 +74,7 @@ OkItem::OkItem(const std::string &name) : OkObject(name) {
   indices     = nullptr;
   numVertices = 0;
   numIndices  = 0;
+  radius      = 0.0f;  // no geometry yet; upload() measures it
 }
 
 OkItem::OkItem(const std::string &name, float *vertexData, long vertexCount,
