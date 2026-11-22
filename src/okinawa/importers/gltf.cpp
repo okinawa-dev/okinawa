@@ -350,8 +350,14 @@ namespace {
       }
       if (m.has_pbr_metallic_roughness) {
         const cgltf_pbr_metallic_roughness &pbr = m.pbr_metallic_roughness;
-        if (pbr.metallic_factor != 1.0f || pbr.roughness_factor != 1.0f ||
-            pbr.metallic_roughness_texture.texture != nullptr) {
+        // Fully rough with no texture, metallic either at glTF's default
+        // (1) or off (0, what OkGltfExporter writes), is a plain colour:
+        // what the engine draws, so nothing is lost.
+        bool plain =
+            pbr.roughness_factor == 1.0f &&
+            (pbr.metallic_factor == 1.0f || pbr.metallic_factor == 0.0f) &&
+            pbr.metallic_roughness_texture.texture == nullptr;
+        if (!plain) {
           uses["metallic and roughness"]++;
         }
       }

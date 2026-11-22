@@ -160,7 +160,9 @@ What is not read is **listed** in `result.unsupported`, one line per kind:
 animations, cameras, lights, scenes other than the default, morph targets,
 points and lines, more than four influences per vertex, texture coordinate
 sets after the first, vertex colours and custom attributes, metallic and
-roughness and every other PBR input, double sides, sampler settings,
+roughness (except a plain colour: fully rough, no metallic-roughness
+texture, metallic 1 as glTF's default or 0 as `OkGltfExporter` writes it)
+and every other PBR input, double sides, sampler settings,
 texture transforms, alpha cutoffs other than 0.5, data-URI images,
 extensions.
 
@@ -192,8 +194,8 @@ skeleton, a node per bone and a skin over them, bound at the skeleton's
 rest pose unless `inverseBind` says otherwise. Colours are given in sRGB
 and written linear, as glTF wants them; `OkGltfImporter` reads them back
 within 1/255. Materials are written non-metallic and fully rough (a plain
-diffuse colour, as other tools should show it); the importer lists those
-factors under `unsupported`, since it only reads the base colour.
+diffuse colour, as other tools should show it), which the importer reads as
+the plain colour it is, with nothing listed under `unsupported`.
 
 ```cpp
 OkGltfExporter::Model model;

@@ -135,6 +135,37 @@ TEST_CASE("A clean file lists nothing", "[gltf-unsupported]") {
   testRemoveDir(dir);
 }
 
+TEST_CASE("A non-metallic, fully rough material is a plain colour",
+          "[gltf-unsupported]") {
+  TestGLFWContext context;
+  std::string     dir = testFreshDir("gltf-plain-material");
+  // What OkGltfExporter writes: metallic 0, roughness 1, no textures. A
+  // rougher-than-plain material, or a texture, is still listed.
+  float          metallic = GENERATE(0.0f, 1.0f);
+  float          rough    = GENERATE(1.0f, 0.5f);
+  TestGltf       g;
+  nlohmann::json primitive;
+  primitive["attributes"]["POSITION"] = g.addFloats(triangle(0), "VEC3", 3);
+  primitive["material"]               = 0;
+  nlohmann::json material;
+  material["pbrMetallicRoughness"]["metallicFactor"]  = metallic;
+  material["pbrMetallicRoughness"]["roughnessFactor"] = rough;
+  g.addMaterial(material);
+  nlohmann::json mesh;
+  mesh["primitives"] = nlohmann::json::array({primitive});
+  g.addMesh(mesh);
+  nlohmann::json node;
+  node["mesh"] = 0;
+  g.addNode(node, -1);
+  REQUIRE(g.writeGlb(dir + "/plain.glb"));
+  OkGltfImporter::Result result;
+  REQUIRE(OkGltfImporter::importFile(dir + "/plain.glb", &result));
+  REQUIRE(mentions(result.unsupported, "metallic and roughness") ==
+          (rough != 1.0f));
+  delete result.item;
+  testRemoveDir(dir);
+}
+
 TEST_CASE("Files that cannot be imported say why", "[gltf-unsupported]") {
   TestGLFWContext        context;
   std::string            dir = testFreshDir("gltf-errors");
