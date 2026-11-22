@@ -14,6 +14,7 @@ set_languages("cxx17")
 set_warnings("all")                 -- -Wall
 add_cxflags("-Wundef", "-Wmacro-redefined", "-Wextra-semi", {tools = {"clang", "gcc"}})
 set_symbols("debug")                -- always emit debug info (-g)
+set_policy("build.ccache", false)   -- xmake's build cache never trims itself
 
 -- Keep compile_commands.json in sync for clangd / tooling.
 add_rules("plugin.compile_commands.autoupdate", {outputdir = ".", lsp = "clangd"})
