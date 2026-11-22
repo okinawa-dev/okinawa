@@ -139,9 +139,15 @@ TEST_CASE("The pass stops at a stage", "[pixel-pass]") {
   OkItem                 *grey = quad("grey", 2.0f, -1.0f, 0.8f, 0.8f, 0.8f);
   std::vector<OkObject *> objects(1, grey);
   OkPixelPass::Settings   settings = flat();
-  // A lambert of 0.7: banded it is the top band, smooth it is not.
+  // A lambert of 0.7: banded in three it is the top band, smooth it is
+  // not. The bands are set here, not taken from flat()'s defaults.
   settings.keyDirection = {-0.71414284f, 0.0f, -0.7f};
+  settings.bands        = 3;
   REQUIRE(OkPixelPass::Settings().stage == OkPixelPass::Stage::FULL);
+  REQUIRE(static_cast<int>(OkPixelPass::Stage::LIT) == 0);
+  REQUIRE(static_cast<int>(OkPixelPass::Stage::BANDS) == 1);
+  REQUIRE(static_cast<int>(OkPixelPass::Stage::PALETTE) == 2);
+  REQUIRE(static_cast<int>(OkPixelPass::Stage::FULL) == 3);
 
   SECTION("lit: the light as it falls, no bands") {
     settings.stage = OkPixelPass::Stage::LIT;
@@ -169,6 +175,18 @@ TEST_CASE("The pass stops at a stage", "[pixel-pass]") {
     settings.stage                 = OkPixelPass::Stage::LIT;
     std::vector<unsigned char> lit = draw(pass, settings, objects);
     REQUIRE(near(at(lit, 0, 0)[0], 158));  // neither palette nor outline
+  }
+  SECTION("palette with the outline off") {
+    settings.outline = false;
+    settings.palette.addColor(0.1f, 0.1f, 0.1f);
+    settings.palette.addColor(0.75f, 0.75f, 0.75f);
+    settings.stage                     = OkPixelPass::Stage::PALETTE;
+    std::vector<unsigned char> snapped = draw(pass, settings, objects);
+    REQUIRE(near(at(snapped, 0, 0)[0], 191));  // snapped, no outline
+    REQUIRE(near(at(snapped, 4, 4)[0], 191));
+    settings.stage                  = OkPixelPass::Stage::FULL;
+    std::vector<unsigned char> full = draw(pass, settings, objects);
+    REQUIRE(full == snapped);  // with no outline, full is the palette stage
   }
   delete grey;
 }

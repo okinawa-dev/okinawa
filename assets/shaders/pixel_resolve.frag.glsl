@@ -22,7 +22,9 @@ uniform vec3  outlineColor;
 uniform float depthEdge;     // a step in depth beyond this is an edge
 uniform int   outlineIndex;  // palette colour kept for the outline, -1 none
 uniform int   thinKeepsColor;  // 1: a pixel empty on both sides is lit
-uniform int   stage;  // 0 lit, 1 bands, 2 palette, 3 full (OkPixelPass::Stage)
+// 0 lit, 1 bands, 2 palette, 3 full (OkPixelPass::Stage's values). Set
+// on every draw: left unset it is 0 and the pass would stop at the light.
+uniform int   stage;
 
 const int    MAX_PALETTE = 64;  // OkPalette::MAX_COLORS
 uniform vec3 palette[MAX_PALETTE];

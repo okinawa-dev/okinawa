@@ -40,12 +40,13 @@ public:
   /// outline), then the light cut into bands, then snapped to the palette
   /// (the outline's reserved colour still kept out of the fill), then
   /// everything with the outline (the default). To show how a sprite is
-  /// made stage by stage.
+  /// made stage by stage. The values are the resolve shader's `stage`
+  /// uniform: they must stay as they are.
   enum class Stage {
-    LIT,
-    BANDS,
-    PALETTE,
-    FULL
+    LIT     = 0,
+    BANDS   = 1,
+    PALETTE = 2,
+    FULL    = 3
   };
 
   struct Settings {
