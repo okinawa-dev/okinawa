@@ -30,7 +30,9 @@ namespace {
   const float DEFAULT_OUTLINE_G = 0.06f;
   const float DEFAULT_OUTLINE_B = 0.10f;
   // What an empty pixel's distance is cleared to: farther than anything.
-  const float  FAR_DEPTH     = 1.0e30f;
+  const float FAR_DEPTH = 1.0e30f;
+  // Below this a key direction has none.
+  const float  NO_DIRECTION  = 1.0e-12f;
   const size_t MATRIX_FLOATS = 16;
 
   void setFloat(GLuint program, const char *name, float value) {
@@ -94,6 +96,7 @@ OkPixelPass::OkPixelPass() {
   surfaceProgram = 0;
   resolveProgram = 0;
   quadVao        = 0;
+  nearestSampler = 0;
   framebuffer    = 0;
   albedoTex      = 0;
   normalIdTex    = 0;
@@ -113,6 +116,9 @@ OkPixelPass::~OkPixelPass() {
   }
   if (quadVao != 0) {
     glDeleteVertexArrays(1, &quadVao);
+  }
+  if (nearestSampler != 0) {
+    glDeleteSamplers(1, &nearestSampler);
   }
 }
 
@@ -139,6 +145,16 @@ bool OkPixelPass::ensurePrograms() {
   }
   if (quadVao == 0) {
     glGenVertexArrays(1, &quadVao);  // the full-screen triangle needs none
+  }
+  if (nearestSampler == 0) {
+    // Over the texture's own filter while the surfaces are drawn: a
+    // palette atlas read between two cells must give one of them, not
+    // their mix. Wrapped as the engine's textures are.
+    glGenSamplers(1, &nearestSampler);
+    glSamplerParameteri(nearestSampler, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glSamplerParameteri(nearestSampler, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glSamplerParameteri(nearestSampler, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glSamplerParameteri(nearestSampler, GL_TEXTURE_WRAP_T, GL_REPEAT);
   }
   if (surfaceProgram == 0 || resolveProgram == 0) {
     OkLogger::error("PixelPass", "The pixel pass shaders did not build");
@@ -176,11 +192,14 @@ bool OkPixelPass::ensureBuffers(int newWidth, int newHeight) {
   releaseBuffers();
   GLint previous = 0;
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous);
+  // Made on whichever unit is active: what the caller had there stays.
+  GLint previousTexture = 0;
+  glGetIntegerv(GL_TEXTURE_BINDING_2D, &previousTexture);
   albedoTex =
       makeTexture(GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, newWidth, newHeight);
   normalIdTex = makeTexture(GL_RGBA16F, GL_RGBA, GL_FLOAT, newWidth, newHeight);
   depthTex    = makeTexture(GL_R32F, GL_RED, GL_FLOAT, newWidth, newHeight);
-  glBindTexture(GL_TEXTURE_2D, 0);
+  glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previousTexture));
   glGenRenderbuffers(1, &depthBuffer);
   glBindRenderbuffer(GL_RENDERBUFFER, depthBuffer);
   glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, newWidth,
@@ -236,13 +255,17 @@ bool OkPixelPass::render(OkRenderTarget &target, const float *viewMatrix,
   GLboolean previousDepthTest = glIsEnabled(GL_DEPTH_TEST);
   GLboolean previousCull      = glIsEnabled(GL_CULL_FACE);
   GLboolean previousBlend     = glIsEnabled(GL_BLEND);
+  GLboolean previousScissor   = glIsEnabled(GL_SCISSOR_TEST);
+  GLint     previousVao       = 0;
+  glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previousVao);
   GLboolean previousDepthMask = GL_TRUE;
   glGetBooleanv(GL_DEPTH_WRITEMASK, &previousDepthMask);
   GLint previousDepthFunc = GL_LESS;
   glGetIntegerv(GL_DEPTH_FUNC, &previousDepthFunc);
   GLint previousActiveUnit = GL_TEXTURE0;
   glGetIntegerv(GL_ACTIVE_TEXTURE, &previousActiveUnit);
-  // The textures on the three units the resolve stage binds.
+  // The textures on the three units the resolve stage binds, and the
+  // sampler on the one the surfaces are read through.
   std::array<GLint, 3> previousTextures = {0, 0, 0};
   for (int unit = 0; unit < 3; unit++) {
     glActiveTexture(static_cast<GLenum>(GL_TEXTURE0 + unit));
@@ -250,6 +273,8 @@ bool OkPixelPass::render(OkRenderTarget &target, const float *viewMatrix,
                   &previousTextures[static_cast<size_t>(unit)]);
   }
   glActiveTexture(GL_TEXTURE0);
+  GLint previousSampler = 0;
+  glGetIntegerv(GL_SAMPLER_BINDING, &previousSampler);
   std::array<float, MATRIX_FLOATS> previousView;
   std::memcpy(previousView.data(), OkItem::getPassView(),
               sizeof(float) * MATRIX_FLOATS);
@@ -266,6 +291,9 @@ bool OkPixelPass::render(OkRenderTarget &target, const float *viewMatrix,
   // 1. What every pixel is.
   glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
   glViewport(0, 0, width, height);
+  // The whole target, clears included, whatever the caller was cutting
+  // to.
+  glDisable(GL_SCISSOR_TEST);
   std::array<GLfloat, 4> empty  = {0.0f, 0.0f, 0.0f, 0.0f};
   std::array<GLfloat, 4> beyond = {FAR_DEPTH, 0.0f, 0.0f, 0.0f};
   glClearBufferfv(GL_COLOR, 0, empty.data());
@@ -289,6 +317,7 @@ bool OkPixelPass::render(OkRenderTarget &target, const float *viewMatrix,
   setInt(surfaceProgram, "skinned", 0);
   setFloat(surfaceProgram, "lightingOn", 0.0f);
   setInt(surfaceProgram, "texture0", 0);
+  glBindSampler(0, nearestSampler);
   GLint idLoc = glGetUniformLocation(surfaceProgram, "pixelObjectId");
   int   limit = MAX_OBJECTS;
   for (size_t i = 0; i < count; i++) {
@@ -302,6 +331,7 @@ bool OkPixelPass::render(OkRenderTarget &target, const float *viewMatrix,
     objects[i]->draw();
   }
   OkItem::setOpaquePass(previousOpaque);
+  glBindSampler(0, static_cast<GLuint>(previousSampler));
 
   // 2. How every pixel of the target is coloured.
   glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previousFramebuffer));
@@ -320,7 +350,12 @@ bool OkPixelPass::render(OkRenderTarget &target, const float *viewMatrix,
   setInt(resolveProgram, "albedoTex", 0);
   setInt(resolveProgram, "normalIdTex", 1);
   setInt(resolveProgram, "depthTex", 2);
-  setVec3(resolveProgram, "keyDirection", settings.keyDirection);
+  // A light that travels nowhere would light by a NaN: the default one.
+  std::array<float, 3> key = settings.keyDirection;
+  if (key[0] * key[0] + key[1] * key[1] + key[2] * key[2] < NO_DIRECTION) {
+    key = Settings().keyDirection;
+  }
+  setVec3(resolveProgram, "keyDirection", key);
   setVec3(resolveProgram, "keyColor", settings.keyColor);
   setFloat(resolveProgram, "ambient",
            std::min(std::max(settings.ambient, 0.0f), 1.0f));
@@ -343,7 +378,7 @@ bool OkPixelPass::render(OkRenderTarget &target, const float *viewMatrix,
   }
   glBindVertexArray(quadVao);
   glDrawArrays(GL_TRIANGLES, 0, 3);
-  glBindVertexArray(0);
+  glBindVertexArray(static_cast<GLuint>(previousVao));
   target.unbind();
 
   // Put it all back.
@@ -370,6 +405,9 @@ bool OkPixelPass::render(OkRenderTarget &target, const float *viewMatrix,
   }
   if (previousBlend == GL_TRUE) {
     glEnable(GL_BLEND);
+  }
+  if (previousScissor == GL_TRUE) {
+    glEnable(GL_SCISSOR_TEST);
   }
   return true;
 }

@@ -191,20 +191,148 @@ TEST_CASE("The pass puts back the state it found", "[pixel-pass]") {
   OkPixelPass             pass;
   OkItem                 *grey = quad("grey", 2.0f, -1.0f, 0.8f, 0.8f, 0.8f);
   std::vector<OkObject *> objects(1, grey);
+
+  // Made first: making a target binds framebuffers of its own.
+  OkRenderTarget target;
+  target.resize(SIDE, SIDE);
+  // The caller's own framebuffer, viewport, program, VAO and textures.
+  OkRenderTarget callerTarget;
+  callerTarget.resize(16, 16);
+  callerTarget.bind();
+  GLint callerFramebuffer = 0;
+  glGetIntegerv(GL_FRAMEBUFFER_BINDING, &callerFramebuffer);
+  REQUIRE(callerFramebuffer != 0);
+  glViewport(1, 2, 7, 5);
+  GLuint      program = glCreateProgram();
+  GLuint      vertex  = glCreateShader(GL_VERTEX_SHADER);
+  const char *source = "#version 410\nvoid main() { gl_Position = vec4(0.0); }";
+  glShaderSource(vertex, 1, &source, nullptr);
+  glCompileShader(vertex);
+  glAttachShader(program, vertex);
+  glLinkProgram(program);
+  glUseProgram(program);
+  GLuint vao = 0;
+  glGenVertexArrays(1, &vao);
+  glBindVertexArray(vao);
+  std::array<GLuint, 3> textures = {0, 0, 0};
+  glGenTextures(3, textures.data());
+  for (int unit = 0; unit < 3; unit++) {
+    glActiveTexture(static_cast<GLenum>(GL_TEXTURE0 + unit));
+    glBindTexture(GL_TEXTURE_2D, textures[static_cast<size_t>(unit)]);
+  }
+  glActiveTexture(GL_TEXTURE2);
   OkConfig::setBool("graphics.wireframe", true);
   glEnable(GL_CULL_FACE);
-  glDepthFunc(GL_LESS);
-  draw(pass, flat(), objects);
+  glEnable(GL_BLEND);
+  glEnable(GL_SCISSOR_TEST);
+  glScissor(0, 0, 4, 4);
+  glDepthMask(GL_FALSE);
+  glDepthFunc(GL_LEQUAL);
+
+  glm::mat4 view = glm::mat4(1.0f);
+  glm::mat4 proj = glm::ortho(-1.0f, 1.0f, -1.0f, 1.0f, 0.1f, 10.0f);
+  REQUIRE(pass.render(target, glm::value_ptr(view), glm::value_ptr(proj),
+                      objects.data(), objects.size(), flat()));
+
   REQUIRE(OkConfig::getBool("graphics.wireframe"));
   REQUIRE(glIsEnabled(GL_CULL_FACE) == GL_TRUE);
+  REQUIRE(glIsEnabled(GL_BLEND) == GL_TRUE);
+  REQUIRE(glIsEnabled(GL_SCISSOR_TEST) == GL_TRUE);
   GLint framebuffer = -1;
   glGetIntegerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
-  REQUIRE(framebuffer == 0);
+  REQUIRE(framebuffer == callerFramebuffer);
+  std::array<GLint, 4> viewport = {0, 0, 0, 0};
+  glGetIntegerv(GL_VIEWPORT, viewport.data());
+  REQUIRE(viewport[0] == 1);
+  REQUIRE(viewport[1] == 2);
+  REQUIRE(viewport[2] == 7);
+  REQUIRE(viewport[3] == 5);
+  GLint current = 0;
+  glGetIntegerv(GL_CURRENT_PROGRAM, &current);
+  REQUIRE(current == static_cast<GLint>(program));
+  GLint boundVao = 0;
+  glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &boundVao);
+  REQUIRE(boundVao == static_cast<GLint>(vao));
+  GLboolean depthMask = GL_TRUE;
+  glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
+  REQUIRE(depthMask == GL_FALSE);
   GLint depthFunc = 0;
   glGetIntegerv(GL_DEPTH_FUNC, &depthFunc);
-  REQUIRE(depthFunc == GL_LESS);
-  OkConfig::setBool("graphics.wireframe", false);
+  REQUIRE(depthFunc == GL_LEQUAL);
+  GLint activeUnit = 0;
+  glGetIntegerv(GL_ACTIVE_TEXTURE, &activeUnit);
+  REQUIRE(activeUnit == GL_TEXTURE2);
+  for (int unit = 0; unit < 3; unit++) {
+    glActiveTexture(static_cast<GLenum>(GL_TEXTURE0 + unit));
+    GLint bound = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+    REQUIRE(bound == static_cast<GLint>(textures[static_cast<size_t>(unit)]));
+    GLint sampler = -1;
+    glGetIntegerv(GL_SAMPLER_BINDING, &sampler);
+    REQUIRE(sampler == 0);
+  }
+
+  glActiveTexture(GL_TEXTURE0);
+  glDeleteTextures(3, textures.data());
+  glBindVertexArray(0);
+  glDeleteVertexArrays(1, &vao);
+  glUseProgram(0);
+  glDeleteShader(vertex);
+  glDeleteProgram(program);
+  callerTarget.unbind();
+  glDisable(GL_SCISSOR_TEST);
+  glDisable(GL_BLEND);
   glDisable(GL_CULL_FACE);
+  glDepthMask(GL_TRUE);
+  glDepthFunc(GL_LESS);
+  OkConfig::setBool("graphics.wireframe", false);
+  // And the scissor (0, 0, 4, 4) did not cut the sprite. Read with the
+  // switches off: the read back is itself cut by a scissor.
+  std::vector<unsigned char> rgba;
+  REQUIRE(target.readPixels(rgba));
+  REQUIRE(at(rgba, 7, 0)[3] == 255);
+  delete grey;
+}
+
+TEST_CASE("An atlas is read texel by texel, never blended across cells",
+          "[pixel-pass]") {
+  TestGLFWContext context;
+  OkPixelPass     pass;
+  OkItem         *tile = quad("atlas", 1.0f, -1.0f, 1, 1, 1);
+  // Two cells, red then blue: eight pixels across two texels.
+  std::array<unsigned char, 8> cells = {255, 0, 0, 255, 0, 0, 255, 255};
+  OkTexture                   *texture =
+      OkTextureHandler::getInstance()->createTextureFromRawData(
+          "pixel-pass-atlas", cells.data(), 2, 1, 4);
+  tile->setTexture("pixel-pass-atlas", texture);
+  OkTextureHandler::getInstance()->removeReference("pixel-pass-atlas");
+  std::vector<OkObject *> objects(1, tile);
+  OkPixelPass::Settings   settings = flat();
+  settings.keyDirection            = {0.0f, 0.0f, -1.0f};
+  std::vector<unsigned char> rgba  = draw(pass, settings, objects);
+  for (int x = 0; x < SIDE; x++) {
+    std::array<int, 4> pixel = at(rgba, x, 4);
+    INFO("x " << x << ": " << pixel[0] << ", " << pixel[2]);
+    bool red  = pixel[0] > 240 && pixel[2] < 10;
+    bool blue = pixel[2] > 240 && pixel[0] < 10;
+    REQUIRE((x < SIDE / 2 ? red : blue));
+  }
+  delete tile;
+}
+
+TEST_CASE("A key light with no direction falls back to the default",
+          "[pixel-pass]") {
+  TestGLFWContext         context;
+  OkPixelPass             pass;
+  OkItem                 *grey = quad("grey", 2.0f, -1.0f, 0.8f, 0.8f, 0.8f);
+  std::vector<OkObject *> objects(1, grey);
+  OkPixelPass::Settings   fallback = flat();
+  OkPixelPass::Settings   zero     = flat();
+  zero.keyDirection                = {0.0f, 0.0f, 0.0f};
+  std::array<int, 4> want          = at(draw(pass, fallback, objects), 4, 4);
+  std::array<int, 4> got           = at(draw(pass, zero, objects), 4, 4);
+  REQUIRE(got == want);
+  REQUIRE(got[3] == 255);
   delete grey;
 }
 
