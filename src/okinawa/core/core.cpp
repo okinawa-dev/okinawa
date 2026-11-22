@@ -982,13 +982,16 @@ void OkCore::mouseCallback(GLFWwindow *window, double xpos, double ypos) {
   // window would otherwise take every click from an agent driving this
   // one.
   if (_input != nullptr) {
-    int width  = 0;
-    int height = 0;
+    int  width   = 0;
+    int  height  = 0;
+    bool hovered = false;
     if (window != nullptr) {
       glfwGetWindowSize(window, &width, &height);
+      hovered = glfwGetWindowAttrib(window, GLFW_HOVERED) != 0;
     }
     if (OkInjectedPointer::physicalMoveEnds(xpos, ypos, wasSeen, previousX,
-                                            previousY, width, height)) {
+                                            previousY, width, height,
+                                            hovered)) {
       _input->clearInjectedPointer();
     }
   }

@@ -138,8 +138,8 @@ bool OkInjectedPointer::driving(double now) const {
 
 bool OkInjectedPointer::physicalMoveEnds(double x, double y, bool seen,
                                          double lastX, double lastY, int width,
-                                         int height) {
-  if (seen && x == lastX && y == lastY) {
+                                         int height, bool hovered) {
+  if (!hovered || (seen && x == lastX && y == lastY)) {
     return false;
   }
   return x >= 0.0 && y >= 0.0 && x < static_cast<double>(width) &&

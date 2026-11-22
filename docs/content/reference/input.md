@@ -79,10 +79,14 @@ notch delivered twice is one turn of the wheel doing two steps.
 goes false two seconds after the last call that touched the pointer,
 and the moment the physical mouse moves inside the window. Only a real
 movement counts (a place other than the last one reported) with the
-cursor within the window: macOS reports the mouse moving anywhere on
-the screen to the focused window, and a person working in another
-window would otherwise take every click from an agent driving this one
-(`OkInjectedPointer::physicalMoveEnds`). A hand on the desk beats
+cursor within the window and over it as GLFW sees it (`GLFW_HOVERED`,
+false where another window lies in front): macOS reports the mouse
+moving anywhere on the screen to the focused window, and a person
+working in another window would otherwise take every click from an
+agent driving this one (`OkInjectedPointer::physicalMoveEnds`). With the
+cursor captured the place reported is virtual and unbounded, so a move
+past the window's edge does not end a drive; capture is the person's own
+mouse-look, which an agent's drive does not meet in practice. A hand on the desk beats
 anything driving from outside, and an application that trusted a latch
 here leaves the person at the window with a mouse that does nothing.
 
