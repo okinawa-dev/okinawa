@@ -7,6 +7,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 #include <string>
 #include <vector>
 
@@ -54,6 +55,53 @@ namespace {
     OkSkinnedItem *item = dynamic_cast<OkSkinnedItem *>(result->item);
     REQUIRE(item != nullptr);
     return item;
+  }
+
+  /**
+   * @brief Joints "Base" at the origin and "Top" at (0, 1, 0), bound
+   *        where they stand (or, without `withBinds`, with no inverse
+   *        bind matrices at all), and a "Top_end" tip above Top.
+   */
+  TestGltf twoJoints(bool withBinds) {
+    TestGltf       g;
+    nlohmann::json base;
+    base["name"] = "Base";
+    g.addNode(base, -1);
+    nlohmann::json top;
+    top["name"]        = "Top";
+    top["translation"] = testVec3(0, 1, 0);
+    g.addNode(top, 0);
+    nlohmann::json tip;
+    tip["name"]        = "Top_end";
+    tip["translation"] = testVec3(0, 0.5f, 0);
+    g.addNode(tip, 1);
+    nlohmann::json skin;
+    skin["joints"] = nlohmann::json::array({0, 1});
+    if (withBinds) {
+      std::vector<glm::mat4> binds;
+      binds.push_back(glm::mat4(1.0f));
+      binds.push_back(
+          glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -1.0f, 0.0f)));
+      skin["inverseBindMatrices"] = g.addMatrices(binds);
+    }
+    g.addSkin(skin);
+    return g;
+  }
+
+  /** @brief A Body node wearing skin 0, one triangle with `attributes`. */
+  void addBody(TestGltf *g, nlohmann::json attributes) {
+    std::vector<float> pos = {0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0};
+    attributes["POSITION"] = g->addFloats(pos, "VEC3", 3);
+    nlohmann::json prim;
+    prim["attributes"] = attributes;
+    nlohmann::json mesh;
+    mesh["primitives"] = nlohmann::json::array({prim});
+    int            m   = g->addMesh(mesh);
+    nlohmann::json body;
+    body["name"] = "Body";
+    body["mesh"] = m;
+    body["skin"] = 0;
+    g->addNode(body, -1);
   }
 
 }  // namespace
@@ -231,5 +279,200 @@ TEST_CASE("A skeleton that cannot be built is an error that says why",
   REQUIRE(result.item == nullptr);
   REQUIRE(result.error.find(path) != std::string::npos);
   REQUIRE(result.error.find("bones") != std::string::npos);
+  testRemoveDir(dir);
+}
+
+TEST_CASE("More than four influences: the four heaviest, renormalised",
+          "[gltf-skin]") {
+  TestGLFWContext context;
+  std::string     dir = testFreshDir("gltf-skin-eight");
+  TestGltf        g   = twoJoints(true);
+  // Per vertex, set 0 and set 1: the heaviest four are 0.4 on Top, 0.2
+  // on Base, 0.15 on Top and 0.1 on Top; they add up to 0.85.
+  std::vector<unsigned short> joints0 = {0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1};
+  std::vector<float> weights0 = {0.05f, 0.15f, 0.02f, 0.03f, 0.05f, 0.15f,
+                                 0.02f, 0.03f, 0.05f, 0.15f, 0.02f, 0.03f};
+  std::vector<unsigned short> joints1 = {1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0};
+  std::vector<float> weights1         = {0.4f, 0.2f,  0.1f, 0.05f, 0.4f, 0.2f,
+                                         0.1f, 0.05f, 0.4f, 0.2f,  0.1f, 0.05f};
+  nlohmann::json     attributes;
+  attributes["JOINTS_0"]  = g.addJoints(joints0);
+  attributes["WEIGHTS_0"] = g.addFloats(weights0, "VEC4", 4);
+  attributes["JOINTS_1"]  = g.addJoints(joints1);
+  attributes["WEIGHTS_1"] = g.addFloats(weights1, "VEC4", 4);
+  addBody(&g, attributes);
+  OkGltfImporter::Result result;
+  OkSkinnedItem         *item = importScene(g, dir, &result);
+  REQUIRE(mentions(result.unsupported, "the four heaviest"));
+  const std::vector<float> &j = item->getJoints();
+  const std::vector<float> &w = item->getWeights();
+  REQUIRE(j[0] == 1.0f);
+  REQUIRE(j[1] == 0.0f);
+  REQUIRE(j[2] == 1.0f);
+  REQUIRE(j[3] == 1.0f);
+  REQUIRE_THAT(w[0], WithinAbs(0.4f / 0.85f, CLOSE));
+  REQUIRE_THAT(w[1], WithinAbs(0.2f / 0.85f, CLOSE));
+  REQUIRE_THAT(w[2], WithinAbs(0.15f / 0.85f, CLOSE));
+  REQUIRE_THAT(w[3], WithinAbs(0.1f / 0.85f, CLOSE));
+  delete result.item;
+  testRemoveDir(dir);
+}
+
+TEST_CASE("A joint index past the skin's joints is dropped and listed",
+          "[gltf-skin]") {
+  TestGLFWContext             context;
+  std::string                 dir    = testFreshDir("gltf-skin-past");
+  TestGltf                    g      = twoJoints(true);
+  std::vector<unsigned short> joints = {0, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  std::vector<float> weights = {0.5f, 0.5f, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+  nlohmann::json     attributes;
+  attributes["JOINTS_0"]  = g.addJoints(joints);
+  attributes["WEIGHTS_0"] = g.addFloats(weights, "VEC4", 4);
+  addBody(&g, attributes);
+  OkGltfImporter::Result result;
+  OkSkinnedItem         *item = importScene(g, dir, &result);
+  REQUIRE(mentions(result.unsupported,
+                   "joint index past the skin's joints, dropped"));
+  // What is left is renormalised onto the joint that is there.
+  REQUIRE(item->getJoints()[0] == 0.0f);
+  REQUIRE_THAT(item->getWeights()[0], WithinAbs(1.0f, CLOSE));
+  REQUIRE_THAT(item->getWeights()[1], WithinAbs(0.0f, CLOSE));
+  delete result.item;
+  testRemoveDir(dir);
+}
+
+TEST_CASE("Normalised byte and short weights and byte joints are read",
+          "[gltf-skin]") {
+  bool                       shortWeights = GENERATE(false, true);
+  TestGLFWContext            context;
+  std::string                dir    = testFreshDir("gltf-skin-normalised");
+  TestGltf                   g      = twoJoints(true);
+  std::vector<unsigned char> joints = {1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0};
+  nlohmann::json             attributes;
+  attributes["JOINTS_0"] =
+      g.addAccessor(joints.data(), joints.size(), 5121, 3, "VEC4", false);
+  if (shortWeights) {
+    std::vector<unsigned short> weights = {65535, 0, 0,     0,     65535, 0,
+                                           0,     0, 32768, 32767, 0,     0};
+    attributes["WEIGHTS_0"] = g.addAccessor(weights.data(), weights.size() * 2,
+                                            5123, 3, "VEC4", true);
+  } else {
+    std::vector<unsigned char> weights = {255, 0, 0,   0,   255, 0,
+                                          0,   0, 128, 127, 0,   0};
+    attributes["WEIGHTS_0"] =
+        g.addAccessor(weights.data(), weights.size(), 5121, 3, "VEC4", true);
+  }
+  addBody(&g, attributes);
+  OkGltfImporter::Result result;
+  OkSkinnedItem         *item = importScene(g, dir, &result);
+  REQUIRE(item->getJoints()[0] == 1.0f);
+  REQUIRE_THAT(item->getWeights()[0], WithinAbs(1.0f, CLOSE));
+  REQUIRE(item->getJoints()[8] == 0.0f);
+  REQUIRE(item->getJoints()[9] == 1.0f);
+  REQUIRE_THAT(item->getWeights()[8] + item->getWeights()[9],
+               WithinAbs(1.0f, CLOSE));
+  delete result.item;
+  testRemoveDir(dir);
+}
+
+TEST_CASE("A skin without inverse bind matrices binds every joint at the "
+          "identity",
+          "[gltf-skin]") {
+  TestGLFWContext             context;
+  std::string                 dir     = testFreshDir("gltf-skin-no-binds");
+  TestGltf                    g       = twoJoints(false);
+  std::vector<unsigned short> joints  = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+  std::vector<float>          weights = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+  nlohmann::json              attributes;
+  attributes["JOINTS_0"]  = g.addJoints(joints);
+  attributes["WEIGHTS_0"] = g.addFloats(weights, "VEC4", 4);
+  addBody(&g, attributes);
+  OkGltfImporter::Result result;
+  OkSkinnedItem         *item = importScene(g, dir, &result);
+  REQUIRE(item->getSkeleton().getBoneCount() == 3);
+  // glTF's default: every joint bound at the identity, so at rest the
+  // joints all stand at the origin and the mesh is drawn as written.
+  OkPose rest = item->getSkeleton().restPose();
+  requireNear(boneAt(*item, rest, "Top"), 0, 0, 0);
+  for (size_t b = 0; b < item->getSkinMatrices().size(); b++) {
+    requireNear(glm::vec3(item->getSkinMatrices()[b][3]), 0, 0, 0);
+  }
+  std::vector<float> xyz;
+  item->skinPositions(&xyz);
+  requireNear(vertexAt(xyz, 1), 0.1f, 0, 0);
+  delete result.item;
+  testRemoveDir(dir);
+}
+
+TEST_CASE("A childless camera or light under a joint is not a bone",
+          "[gltf-skin]") {
+  TestGLFWContext context;
+  std::string     dir = testFreshDir("gltf-skin-camera-tip");
+  TestGltf        g   = twoJoints(true);
+  nlohmann::json  camera;
+  camera["type"]                 = "perspective";
+  camera["perspective"]["yfov"]  = 0.8f;
+  camera["perspective"]["znear"] = 0.1f;
+  g.doc["cameras"]               = nlohmann::json::array({camera});
+  nlohmann::json eye;
+  eye["name"]   = "Eye";
+  eye["camera"] = 0;
+  g.addNode(eye, 1);
+  nlohmann::json light;
+  light["type"]           = "point";
+  g.doc["extensionsUsed"] = nlohmann::json::array({"KHR_lights_punctual"});
+  g.doc["extensions"]["KHR_lights_punctual"]["lights"] =
+      nlohmann::json::array({light});
+  nlohmann::json lamp;
+  lamp["name"]                                       = "Lamp";
+  lamp["extensions"]["KHR_lights_punctual"]["light"] = 0;
+  g.addNode(lamp, 1);
+  std::vector<unsigned short> joints  = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+  std::vector<float>          weights = {1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+  nlohmann::json              attributes;
+  attributes["JOINTS_0"]  = g.addJoints(joints);
+  attributes["WEIGHTS_0"] = g.addFloats(weights, "VEC4", 4);
+  addBody(&g, attributes);
+  OkGltfImporter::Result result;
+  OkSkinnedItem         *item = importScene(g, dir, &result);
+  // Base, Top and the Top_end tip; neither the eye nor the lamp.
+  REQUIRE(item->getSkeleton().getBoneCount() == 3);
+  REQUIRE(item->getSkeleton().findBone("Eye") < 0);
+  REQUIRE(item->getSkeleton().findBone("Lamp") < 0);
+  delete result.item;
+  testRemoveDir(dir);
+}
+
+TEST_CASE("A rigid mesh under a plain node under a joint rides that joint",
+          "[gltf-skin]") {
+  TestGLFWContext context;
+  std::string     dir = testFreshDir("gltf-skin-rigid-deep");
+  TestGltf        g   = testTPoseRig();
+  nlohmann::json  grip;
+  grip["name"]                = "Grip";
+  grip["translation"]         = testVec3(0, 0.1f, 0);
+  int                gripNode = g.addNode(grip, 2);  // under hand.r
+  std::vector<float> pos      = {0, 0, 0, 0.1f, 0, 0, 0, 0.1f, 0};
+  nlohmann::json     prim;
+  prim["attributes"]["POSITION"] = g.addFloats(pos, "VEC3", 3);
+  nlohmann::json mesh;
+  mesh["primitives"] = nlohmann::json::array({prim});
+  nlohmann::json blade;
+  blade["name"]        = "Blade";
+  blade["mesh"]        = g.addMesh(mesh);
+  blade["translation"] = testVec3(0, 0.1f, 0);
+  g.addNode(blade, gripNode);
+  OkGltfImporter::Result result;
+  OkSkinnedItem         *item = importScene(g, dir, &result);
+  REQUIRE(item->getSkeleton().getBoneCount() == 3);
+  REQUIRE(item->getSkeleton().findBone("Grip") < 0);
+  // Scene order: the blade comes before the body.
+  std::vector<float> xyz;
+  item->skinPositions(&xyz);
+  requireNear(vertexAt(xyz, 0), 0.5f, 1.2f, 0);
+  REQUIRE(item->getJoints()[0] == 1.0f);  // hand.r
+  REQUIRE(item->getWeights()[0] == 1.0f);
+  REQUIRE(item->setPose(result.nodePose));
+  delete result.item;
   testRemoveDir(dir);
 }

@@ -137,6 +137,25 @@ public:
     return static_cast<int>(doc["accessors"].size()) - 1;
   }
 
+  /**
+   * @brief Any accessor over raw bytes: `componentType` is the glTF code
+   *        (5121 UNSIGNED_BYTE, 5123 UNSIGNED_SHORT, ...).
+   */
+  int addAccessor(const void *bytes, size_t size, int componentType,
+                  size_t count, const std::string &type, bool normalized) {
+    int            view = addView(bytes, size);
+    nlohmann::json accessor;
+    accessor["bufferView"]    = view;
+    accessor["componentType"] = componentType;
+    accessor["count"]         = count;
+    accessor["type"]          = type;
+    if (normalized) {
+      accessor["normalized"] = true;
+    }
+    doc["accessors"].push_back(accessor);
+    return static_cast<int>(doc["accessors"].size()) - 1;
+  }
+
   /** @brief Matrices, column-major as glm keeps them. */
   int addMatrices(const std::vector<glm::mat4> &matrices) {
     std::vector<float> flat;

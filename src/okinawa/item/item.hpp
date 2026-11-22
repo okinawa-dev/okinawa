@@ -396,6 +396,16 @@ public:
   size_t getMaterialCount() const {
     return materials.size();
   }
+  /**
+   * @brief The texture-cache name a range is drawn from; empty when the
+   *        range has no texture or there is no such range.
+   */
+  std::string getRangeTextureName(size_t range) const {
+    if (range >= materials.size() || materials[range].texture == nullptr) {
+      return "";
+    }
+    return materials[range].textureName;
+  }
 
   void setWireframe(bool wireframe) {
     drawWireframe = wireframe;

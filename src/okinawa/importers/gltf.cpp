@@ -10,11 +10,15 @@
 #include <array>
 #include <cgltf.h>
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/type_ptr.hpp>
+#include <iterator>
 #include <map>
 #include <set>
 #include <stb_image.h>
@@ -84,6 +88,59 @@ namespace {
     return true;
   }
 
+  /**
+   * @brief A file's path as the texture cache knows it: one spelling for
+   *        every way of writing it (relative, absolute, through links).
+   */
+  std::string canonicalName(const std::filesystem::path &file) {
+    std::error_code       err;
+    std::filesystem::path full = std::filesystem::weakly_canonical(file, err);
+    if (err) {
+      full = std::filesystem::absolute(file, err);
+      if (err) {
+        full = file;
+      }
+    }
+    return full.string();
+  }
+
+  /**
+   * @brief When a file was last written and how big it is, as text; what
+   *        tells a file exported again from the one cached before.
+   */
+  std::string fileStamp(const std::filesystem::path &file) {
+    std::error_code                 err;
+    std::filesystem::file_time_type when =
+        std::filesystem::last_write_time(file, err);
+    long long ticks = 0;
+    if (!err) {
+      ticks = static_cast<long long>(when.time_since_epoch().count());
+    }
+    std::uintmax_t size = std::filesystem::file_size(file, err);
+    if (err) {
+      size = 0;
+    }
+    return std::to_string(ticks) + ":" + std::to_string(size);
+  }
+
+  /** @brief FNV-1a over bytes, as hex: the image's own fingerprint. */
+  std::string fingerprint(const unsigned char *bytes, size_t size) {
+    unsigned long long hash = 14695981039346656037ULL;
+    for (size_t i = 0; i < size; i++) {
+      hash ^= static_cast<unsigned long long>(bytes[i]);
+      hash *= 1099511628211ULL;
+    }
+    char text[17];
+    std::snprintf(text, sizeof(text), "%016llx", hash);
+    return std::string(text);
+  }
+
+  /** @brief One bone's share of a vertex, before the four are chosen. */
+  struct Influence {
+    int   bone;
+    float weight;
+  };
+
   std::string nameOr(const char *name, const std::string &fallback) {
     if (name != nullptr && name[0] != '\0') {
       return std::string(name);
@@ -119,10 +176,18 @@ namespace {
     int boneAbove(const cgltf_node *node) const;
     std::string uniqueName(const cgltf_node *node) const;
     std::string imagePath(const cgltf_image *image);
+    std::string cacheImage(const std::string &name, const unsigned char *bytes,
+                           size_t size);
     std::string texturePathFor(const cgltf_material *material);
     OkMaterial  materialFor(const cgltf_material *material);
     void addPrimitive(const cgltf_node *node, const cgltf_primitive *primitive,
                       size_t index);
+    void readInfluences(const cgltf_skin                          *skin,
+                        const std::vector<const cgltf_accessor *> &jointSets,
+                        const std::vector<const cgltf_accessor *> &weightSets,
+                        size_t count, const std::string &where,
+                        std::vector<float> *jointData,
+                        std::vector<float> *weightData);
     void releaseOwnTextures();
 
     const cgltf_data       *data;
@@ -388,8 +453,10 @@ namespace {
   bool GltfBuilder::visit(const cgltf_node *node, int parentBone) {
     bool isJoint = jointBind.find(node) != jointBind.end();
     // A tip: nothing but an end point under a joint (Head_end), which
-    // gives the last bone of a chain its direction.
+    // gives the last bone of a chain its direction. A camera or a light
+    // hung from a joint is something else, not the end of the chain.
     bool isTip = !isJoint && parentBone >= 0 && node->mesh == nullptr &&
+                 node->camera == nullptr && node->light == nullptr &&
                  node->children_count == 0 && node->parent != nullptr &&
                  jointBind.find(node->parent) != jointBind.end();
     int  here  = parentBone;
@@ -469,11 +536,15 @@ namespace {
    * @brief The texture-cache name an image is drawn from, loading it the
    *        first time; empty when it cannot be had.
    *
-   * An image inside the buffer (every .glb image) is decoded here and
-   * put in the cache under "<file>#image<n>", with one reference that
-   * this import hands back once the item holds its own. An image file
-   * beside a .gltf is named by its full path, and the item's range loads
-   * it like any texture file.
+   * Every image -- inside the buffer (every .glb image) or a file beside
+   * a .gltf -- is decoded here and put in the cache with one reference
+   * that this import hands back once the item holds its own. Its name is
+   * the file's canonical path, which one spelling of the path shares
+   * with every other, then the image's place in it, then a stamp of what
+   * it held: the file's write time and size and the image bytes' own
+   * fingerprint. A file exported again under the same name is read
+   * again, rather than drawn with the pixels cached from the first time;
+   * an item imported earlier keeps the image it was imported with.
    */
   std::string GltfBuilder::imagePath(const cgltf_image *image) {
     std::map<const cgltf_image *, std::string>::const_iterator known =
@@ -488,26 +559,12 @@ namespace {
       if (bytes == nullptr) {
         note("image " + index + " has no data, drawn without it");
       } else {
-        // Bottom row first, like every texture the engine loads.
-        stbi_set_flip_vertically_on_load(1);
-        int            width    = 0;
-        int            height   = 0;
-        int            channels = 0;
-        unsigned char *pixels   = stbi_load_from_memory(
-            bytes, static_cast<int>(image->buffer_view->size), &width, &height,
-            &channels, IMAGE_CHANNELS);
-        if (pixels == nullptr) {
+        size_t      size = image->buffer_view->size;
+        std::string name = canonicalName(path) + "#image" + index + "@" +
+                           fileStamp(path) + ":" + fingerprint(bytes, size);
+        found            = cacheImage(name, bytes, size);
+        if (found.empty()) {
           note("image " + index + " could not be decoded, drawn without it");
-        } else {
-          std::string name = path + "#image" + index;
-          OkTexture  *texture =
-              OkTextureHandler::getInstance()->createTextureFromRawData(
-                  name, pixels, width, height, IMAGE_CHANNELS);
-          stbi_image_free(pixels);
-          if (texture != nullptr) {
-            ownTextures.push_back(name);
-            found = name;
-          }
         }
       }
     } else if (image->uri != nullptr) {
@@ -516,19 +573,76 @@ namespace {
         note("images embedded as data URIs are not supported: use .glb or "
              "an image file");
       } else {
-        std::vector<char> decoded(uri.begin(), uri.end());
+        // A file URI names a path on this machine; anything else is a
+        // path relative to the .gltf, or an absolute one.
+        std::string written = uri;
+        if (written.compare(0, 7, "file://") == 0) {
+          written = written.substr(7);
+        }
+        std::vector<char> decoded(written.begin(), written.end());
         decoded.push_back('\0');
         cgltf_decode_uri(decoded.data());
-        std::filesystem::path file = folder / std::string(decoded.data());
-        if (std::filesystem::exists(file)) {
-          found = file.string();
+        std::filesystem::path file(std::string(decoded.data()));
+        if (file.is_relative()) {
+          file = folder / file;
+        }
+        std::error_code err;
+        if (!std::filesystem::is_regular_file(file, err)) {
+          note("image '" + uri + "' not found (looked for '" + file.string() +
+               "')");
         } else {
-          note("image '" + uri + "' not found beside the file");
+          std::vector<unsigned char> bytes;
+          std::ifstream in(file.string().c_str(), std::ios::binary);
+          bytes.assign(std::istreambuf_iterator<char>(in),
+                       std::istreambuf_iterator<char>());
+          std::string name = canonicalName(file) + "@" + fileStamp(file) + ":" +
+                             fingerprint(bytes.data(), bytes.size());
+          found            = cacheImage(name, bytes.data(), bytes.size());
+          if (found.empty()) {
+            note("image '" + uri + "' could not be decoded, drawn without it");
+          }
         }
       }
     }
     imagePaths[image] = found;
     return found;
+  }
+
+  /**
+   * @brief Put an encoded image (PNG, JPEG, ...) in the texture cache
+   *        under `name`, decoding it unless it is there already; the
+   *        reference taken is this import's. Empty when it cannot be
+   *        decoded.
+   */
+  std::string GltfBuilder::cacheImage(const std::string   &name,
+                                      const unsigned char *bytes, size_t size) {
+    OkTextureHandler *textures = OkTextureHandler::getInstance();
+    if (textures->getTexture(name) != nullptr) {
+      ownTextures.push_back(name);
+      return name;
+    }
+    if (bytes == nullptr || size == 0) {
+      return "";
+    }
+    // Bottom row first, like every texture the engine loads.
+    stbi_set_flip_vertically_on_load(1);
+    int            width    = 0;
+    int            height   = 0;
+    int            channels = 0;
+    unsigned char *pixels =
+        stbi_load_from_memory(bytes, static_cast<int>(size), &width, &height,
+                              &channels, IMAGE_CHANNELS);
+    if (pixels == nullptr) {
+      return "";
+    }
+    OkTexture *texture = textures->createTextureFromRawData(
+        name, pixels, width, height, IMAGE_CHANNELS);
+    stbi_image_free(pixels);
+    if (texture == nullptr) {
+      return "";
+    }
+    ownTextures.push_back(name);
+    return name;
   }
 
   std::string GltfBuilder::texturePathFor(const cgltf_material *material) {
@@ -610,8 +724,9 @@ namespace {
     const cgltf_accessor *positions = nullptr;
     const cgltf_accessor *normals   = nullptr;
     const cgltf_accessor *uvs       = nullptr;
-    const cgltf_accessor *joints    = nullptr;
-    const cgltf_accessor *weights   = nullptr;
+    // JOINTS_n and WEIGHTS_n by n: four influences per set.
+    std::vector<const cgltf_accessor *> jointSets;
+    std::vector<const cgltf_accessor *> weightSets;
     for (size_t a = 0; a < primitive->attributes_count; a++) {
       const cgltf_attribute &attribute = primitive->attributes[a];
       if (attribute.type == cgltf_attribute_type_position &&
@@ -628,14 +743,15 @@ namespace {
         }
       } else if (attribute.type == cgltf_attribute_type_joints ||
                  attribute.type == cgltf_attribute_type_weights) {
-        if (attribute.index != 0) {
-          note("more than four bone influences per vertex: only the first "
-               "four are used");
-        } else if (attribute.type == cgltf_attribute_type_joints) {
-          joints = attribute.data;
-        } else {
-          weights = attribute.data;
+        std::vector<const cgltf_accessor *> *sets = &weightSets;
+        if (attribute.type == cgltf_attribute_type_joints) {
+          sets = &jointSets;
         }
+        size_t set = static_cast<size_t>(std::max(attribute.index, 0));
+        if (sets->size() <= set) {
+          sets->resize(set + 1, nullptr);
+        }
+        (*sets)[set] = attribute.data;
       } else if (attribute.type == cgltf_attribute_type_color) {
         note("vertex colours ignored");
       } else if (attribute.type == cgltf_attribute_type_custom) {
@@ -821,30 +937,8 @@ namespace {
           weightData[v * INFLUENCES] = 1.0f;
         }
       } else {
-        std::vector<float> rawJoints;
-        std::vector<float> rawWeights;
-        bool readable = readFloats(joints, INFLUENCES, &rawJoints) &&
-                        readFloats(weights, INFLUENCES, &rawWeights) &&
-                        rawJoints.size() == count * INFLUENCES &&
-                        rawWeights.size() == count * INFLUENCES;
-        if (!readable) {
-          note(where + ": skinned without readable JOINTS_0 and WEIGHTS_0, "
-                       "drawn unskinned");
-        } else {
-          // The skin numbers its own joints; the item numbers bones.
-          for (size_t k = 0; k < count * INFLUENCES; k++) {
-            size_t local = static_cast<size_t>(rawJoints[k] + 0.5f);
-            if (local >= node->skin->joints_count) {
-              continue;
-            }
-            std::map<const cgltf_node *, int>::const_iterator found =
-                boneOf.find(node->skin->joints[local]);
-            if (found != boneOf.end()) {
-              jointData[k]  = static_cast<float>(found->second);
-              weightData[k] = rawWeights[k];
-            }
-          }
-        }
+        readInfluences(node->skin, jointSets, weightSets, count, where,
+                       &jointData, &weightData);
       }
       if (!skinnedItem->addSkinnedMesh(vertices.data(), floats, indices.data(),
                                        corners, texture, stride,
@@ -862,6 +956,103 @@ namespace {
     }
     item->setRangeMaterial(rangesBefore, material);
     out->primitiveCount++;
+  }
+
+  /**
+   * @brief Every vertex's four influences, numbered as bones of the item.
+   *
+   * The skin numbers its own joints; the item numbers bones. With more
+   * than one set (JOINTS_1 and WEIGHTS_1, ...) the four heaviest of all
+   * are kept; a joint index past the skin's joints is dropped. What is
+   * kept is renormalised to add up to one, so dropping never shrinks the
+   * vertex towards the origin.
+   */
+  void GltfBuilder::readInfluences(
+      const cgltf_skin                          *skin,
+      const std::vector<const cgltf_accessor *> &jointSets,
+      const std::vector<const cgltf_accessor *> &weightSets, size_t count,
+      const std::string &where, std::vector<float> *jointData,
+      std::vector<float> *weightData) {
+    std::vector<std::vector<float>> joints;
+    std::vector<std::vector<float>> weights;
+    size_t sets = std::max(jointSets.size(), weightSets.size());
+    for (size_t set = 0; set < sets; set++) {
+      const cgltf_accessor *j = nullptr;
+      const cgltf_accessor *w = nullptr;
+      if (set < jointSets.size()) {
+        j = jointSets[set];
+      }
+      if (set < weightSets.size()) {
+        w = weightSets[set];
+      }
+      std::vector<float> rawJoints;
+      std::vector<float> rawWeights;
+      bool               readable = readFloats(j, INFLUENCES, &rawJoints) &&
+                                    readFloats(w, INFLUENCES, &rawWeights) &&
+                                    rawJoints.size() == count * INFLUENCES &&
+                                    rawWeights.size() == count * INFLUENCES;
+      if (!readable) {
+        if (set == 0) {
+          note(where + ": skinned without readable JOINTS_0 and WEIGHTS_0, "
+                       "drawn unskinned");
+          return;
+        }
+        note(where + ": JOINTS_" + std::to_string(set) + " and WEIGHTS_" +
+             std::to_string(set) + " cannot be read, ignored");
+        continue;
+      }
+      joints.push_back(rawJoints);
+      weights.push_back(rawWeights);
+    }
+    if (joints.size() > 1) {
+      note("more than four bone influences per vertex: the four heaviest "
+           "are kept, renormalised");
+    }
+    bool past = false;
+    for (size_t v = 0; v < count; v++) {
+      std::vector<Influence> found;
+      for (size_t set = 0; set < joints.size(); set++) {
+        for (size_t k = v * INFLUENCES; k < (v + 1) * INFLUENCES; k++) {
+          float weight = weights[set][k];
+          if (!(weight > 0.0f)) {
+            continue;  // nothing to carry, whatever joint it names
+          }
+          size_t local = static_cast<size_t>(joints[set][k] + 0.5f);
+          if (local >= skin->joints_count) {
+            past = true;
+            continue;
+          }
+          std::map<const cgltf_node *, int>::const_iterator bone =
+              boneOf.find(skin->joints[local]);
+          if (bone == boneOf.end()) {
+            continue;
+          }
+          // Heaviest first; equal weights keep the order they came in.
+          Influence influence;
+          influence.bone   = bone->second;
+          influence.weight = weight;
+          size_t at        = found.size();
+          while (at > 0 && found[at - 1].weight < weight) {
+            at--;
+          }
+          found.insert(found.begin() + static_cast<long>(at), influence);
+        }
+      }
+      if (found.size() > static_cast<size_t>(INFLUENCES)) {
+        found.resize(static_cast<size_t>(INFLUENCES));
+      }
+      float total = 0.0f;
+      for (size_t i = 0; i < found.size(); i++) {
+        total += found[i].weight;
+      }
+      for (size_t i = 0; i < found.size(); i++) {
+        (*jointData)[v * INFLUENCES + i]  = static_cast<float>(found[i].bone);
+        (*weightData)[v * INFLUENCES + i] = found[i].weight / total;
+      }
+    }
+    if (past) {
+      note(where + ": joint index past the skin's joints, dropped");
+    }
   }
 
   void GltfBuilder::releaseOwnTextures() {
