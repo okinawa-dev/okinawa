@@ -2,6 +2,7 @@
 #define TEST_OPENGL_HPP
 
 #include "okinawa/core/gl_config.hpp"
+#include "okinawa/utils/assets.hpp"
 #include <GLFW/glfw3.h>
 #include <stdexcept>
 
@@ -25,6 +26,19 @@ inline bool testGlfwInitOnce() {
     ready = glfwInit() == GLFW_TRUE;
   }
   return ready;
+}
+
+/**
+ * @brief The engine's asset root, found once for the whole test process,
+ *        so a test that loads the engine's shaders finds them wherever
+ *        the binary was started from.
+ */
+inline void testAssetsOnce() {
+  static bool done = false;
+  if (!done) {
+    done = true;
+    OkAssets::initialize();
+  }
 }
 
 /**
@@ -65,6 +79,7 @@ public:
       glfwDestroyWindow(window);
       throw std::runtime_error("Failed to initialize the OpenGL loader");
     }
+    testAssetsOnce();
   }
 
   ~TestGLFWContext() {

@@ -35,6 +35,20 @@ uniform vec3  sunDirection;  // normalized, pointing FROM the sun
 uniform vec3  sunColor;      // day-cycle sun colour (black at night)
 uniform float ambientLight;  // flat ambient floor
 
+// Skinning (OkSkinnedItem): up to four bones per vertex, weighted. The
+// joints arrive as floats -- exact for every index the array holds --
+// and are read only when `skinned` is set, so every other draw ignores
+// locations 8 and 9. A vertex whose weights add up to nothing is left
+// where it is: a rigid piece of a skinned item.
+layout(location = 8) in vec4 aJoints;
+layout(location = 9) in vec4 aWeights;
+uniform bool skinned;
+const int    MAX_SKIN_MATRICES = 128;  // OkSkinnedItem::MAX_BONES
+uniform mat4 skinMatrices[MAX_SKIN_MATRICES];
+
+mat4 skinMatrix(float joint) {
+  return skinMatrices[clamp(int(joint + 0.5), 0, MAX_SKIN_MATRICES - 1)];
+}
 
 out vec2  TexCoord;
 out float FogDist;  // view-space distance for the exponential fog
@@ -56,6 +70,17 @@ void main() {
   // the model matrix uniform.
   vec3 localPos = aPos;
   vec3 localN   = aNormal;
+  if (skinned) {
+    float total = aWeights.x + aWeights.y + aWeights.z + aWeights.w;
+    if (total > 0.0) {
+      mat4 skin = aWeights.x * skinMatrix(aJoints.x) +
+                  aWeights.y * skinMatrix(aJoints.y) +
+                  aWeights.z * skinMatrix(aJoints.z) +
+                  aWeights.w * skinMatrix(aJoints.w);
+      localPos = (skin * vec4(localPos, 1.0)).xyz;
+      localN   = mat3(skin) * localN;
+    }
+  }
   if (instanced) {
     float c = aInstOrient.x;
     float s = aInstOrient.y;
