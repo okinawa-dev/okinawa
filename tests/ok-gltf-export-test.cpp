@@ -325,3 +325,16 @@ TEST_CASE("The file names its generator", "[gltf-export]") {
   REQUIRE(OkGltfExporter::toGlb(model, &bytes, &error));
   REQUIRE(glbJson(bytes)["asset"]["generator"] == "creattor mesh_export");
 }
+
+TEST_CASE("The file carries the caller's extras", "[gltf-export]") {
+  OkGltfExporter::Model      model = twoBones();
+  std::vector<unsigned char> bytes;
+  std::string                error;
+  REQUIRE(OkGltfExporter::toGlb(model, &bytes, &error));
+  REQUIRE_FALSE(glbJson(bytes)["asset"].contains("extras"));
+  model.extras["character"] = "hero";
+  model.extras["mesh"]      = "hero-body";
+  REQUIRE(OkGltfExporter::toGlb(model, &bytes, &error));
+  REQUIRE(glbJson(bytes)["asset"]["extras"]["character"] == "hero");
+  REQUIRE(glbJson(bytes)["asset"]["extras"]["mesh"] == "hero-body");
+}

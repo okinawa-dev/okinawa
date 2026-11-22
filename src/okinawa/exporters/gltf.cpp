@@ -192,6 +192,15 @@ bool OkGltfExporter::toGlb(const Model                &model,
   w.doc["asset"]["version"] = "2.0";
   w.doc["asset"]["generator"] =
       model.generator.empty() ? "okinawa OkGltfExporter" : model.generator;
+  if (!model.extras.empty()) {
+    json extras = json::object();
+    for (std::map<std::string, std::string>::const_iterator it =
+             model.extras.begin();
+         it != model.extras.end(); ++it) {
+      extras[it->first] = it->second;
+    }
+    w.doc["asset"]["extras"] = extras;
+  }
   w.doc["accessors"]   = json::array();
   w.doc["bufferViews"] = json::array();
   w.doc["nodes"]       = json::array();

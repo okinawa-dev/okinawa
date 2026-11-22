@@ -5,6 +5,7 @@
 #include "../animation/skeleton.hpp"
 #include <array>
 #include <glm/ext/matrix_float4x4.hpp>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -56,6 +57,10 @@ public:
     /// The file's asset.generator; empty writes "okinawa OkGltfExporter".
     /// A tool that must know its own files again later can name itself.
     std::string generator;
+    /// Written as asset.extras, name to text, when not empty: what the
+    /// tool that wrote the file wants to read back from it (where it came
+    /// from), which other tools pass over.
+    std::map<std::string, std::string> extras;
   };
 
   OkGltfExporter() = delete;

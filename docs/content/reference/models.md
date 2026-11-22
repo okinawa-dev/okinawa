@@ -228,7 +228,9 @@ if (!OkGltfExporter::writeGlb(model, "body.glb", &error)) { ... }
 
 `model.generator` is written as the file's `asset.generator` (empty
 writes `okinawa OkGltfExporter`): a tool that must recognise its own files
-later, before overwriting one, can name itself there.
+later, before overwriting one, can name itself there. `model.extras`
+(name to text) is written as `asset.extras` when not empty: what the tool
+wants to read back from its own file, such as what the file was made from.
 
 `toGlb` gives the bytes instead of writing them. It builds bytes only and
 touches no GL, so it can run in a job.
