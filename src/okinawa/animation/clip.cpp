@@ -1,5 +1,6 @@
 // src/okinawa/animation/clip.cpp
 #include "clip.hpp"
+#include "animation-json.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -13,6 +14,8 @@ namespace {
   // What a clip plays at until told otherwise: a common rate for sprite
   // animation.
   const float DEFAULT_FPS = 12.0f;
+
+  const char *const CLIP_FORMAT = "okinawa-clip";
 
 }  // namespace
 
@@ -165,27 +168,148 @@ bool OkClip::sampleFor(const OkSkeleton &skeleton, float time,
   return true;
 }
 
-// The JSON format arrives in the next task.
 std::string OkClip::toJson() const {
-  return "";
+  nlohmann::json doc;
+  int            version    = FORMAT_VERSION;
+  int            frameCount = static_cast<int>(frames.size());
+  doc["format"]             = CLIP_FORMAT;
+  doc["version"]            = version;
+  doc["fps"]                = fps;
+  doc["loop"]               = loop;
+  doc["frameCount"]         = frameCount;
+  nlohmann::json names      = nlohmann::json::array();
+  for (size_t i = 0; i < boneNames.size(); i++) {
+    names.push_back(boneNames[i]);
+  }
+  doc["bones"]        = names;
+  nlohmann::json list = nlohmann::json::array();
+  for (size_t f = 0; f < frames.size(); f++) {
+    nlohmann::json frame;
+    frame["root"]            = okVec3Json(frames[f].root);
+    nlohmann::json rotations = nlohmann::json::array();
+    for (size_t r = 0; r < frames[f].rotations.size(); r++) {
+      rotations.push_back(okQuatJson(frames[f].rotations[r]));
+    }
+    frame["rotations"] = rotations;
+    list.push_back(frame);
+  }
+  doc["frames"] = list;
+  return doc.dump(2);
 }
 
 bool OkClip::fromJson(const std::string &text, std::string *error) {
-  (void)text;
-  if (error != nullptr) {
-    *error = "not implemented";
+  nlohmann::json doc;
+  try {
+    doc = nlohmann::json::parse(text);
+  } catch (const nlohmann::json::exception &e) {
+    okSetError(error, std::string("Not JSON: ") + e.what());
+    return false;
   }
-  return false;
+  if (!doc.is_object() || !doc.contains("format") ||
+      !doc["format"].is_string() ||
+      doc["format"].get<std::string>() != CLIP_FORMAT) {
+    okSetError(error, "Not an okinawa-clip document");
+    return false;
+  }
+  int version = 0;
+  if (!doc.contains("version") || !okJsonInt(doc["version"], &version) ||
+      version < 1 || version > FORMAT_VERSION) {
+    okSetError(error, "Unsupported okinawa-clip version");
+    return false;
+  }
+  float rate = 0.0f;
+  if (!doc.contains("fps") || !okJsonFloat(doc["fps"], &rate) ||
+      !(rate > 0.0f)) {
+    okSetError(error, "'fps' must be a number above zero");
+    return false;
+  }
+  if (!doc.contains("loop") || !doc["loop"].is_boolean()) {
+    okSetError(error, "'loop' must be true or false");
+    return false;
+  }
+  if (!doc.contains("bones") || !doc["bones"].is_array() ||
+      doc["bones"].empty()) {
+    okSetError(error, "'bones' must be a list of bone names");
+    return false;
+  }
+  std::vector<std::string> names;
+  const nlohmann::json    &bones = doc["bones"];
+  for (size_t i = 0; i < bones.size(); i++) {
+    if (!bones[i].is_string() || bones[i].get<std::string>().empty()) {
+      okSetError(error, "bone " + std::to_string(i) +
+                            ": a bone name must be a non-empty string");
+      return false;
+    }
+    std::string name = bones[i].get<std::string>();
+    if (std::find(names.begin(), names.end(), name) != names.end()) {
+      okSetError(error, "bone '" + name + "' is named twice");
+      return false;
+    }
+    names.push_back(name);
+  }
+  if (!doc.contains("frames") || !doc["frames"].is_array()) {
+    okSetError(error, "'frames' must be a list");
+    return false;
+  }
+  const nlohmann::json &list       = doc["frames"];
+  int                   frameCount = 0;
+  if (doc.contains("frameCount") &&
+      (!okJsonInt(doc["frameCount"], &frameCount) ||
+       frameCount != static_cast<int>(list.size()))) {
+    okSetError(error, "'frameCount' does not match the " +
+                          std::to_string(list.size()) + " frames listed");
+    return false;
+  }
+  OkClip parsed;
+  parsed.setBoneNames(names);
+  parsed.setFps(rate);
+  parsed.setLoop(doc["loop"].get<bool>());
+  for (size_t f = 0; f < list.size(); f++) {
+    const nlohmann::json &frame = list[f];
+    std::string           where = "frame " + std::to_string(f);
+    glm::vec3             root(0.0f);
+    if (!frame.is_object() || !frame.contains("root") ||
+        !okJsonVec3(frame.at("root"), &root)) {
+      okSetError(error, where + ": 'root' must be three numbers");
+      return false;
+    }
+    if (!frame.contains("rotations") || !frame.at("rotations").is_array() ||
+        frame.at("rotations").size() != names.size()) {
+      okSetError(error, where +
+                            ": 'rotations' must hold one rotation for "
+                            "each of the " +
+                            std::to_string(names.size()) + " bones");
+      return false;
+    }
+    std::vector<glm::quat> rotations;
+    for (size_t r = 0; r < names.size(); r++) {
+      glm::quat q = OkSkeleton::makeQuat(0.0f, 0.0f, 0.0f, 1.0f);
+      if (!okJsonQuat(frame.at("rotations")[r], &q)) {
+        okSetError(error, where + ", bone '" + names[r] +
+                              "': a rotation is four numbers x, y, z, w");
+        return false;
+      }
+      rotations.push_back(q);
+    }
+    parsed.addFrame(root, rotations);
+  }
+  *this = parsed;
+  return true;
 }
 
 bool OkClip::save(const std::string &path, std::string *error) const {
-  (void)path;
-  (void)error;
-  return false;
+  return okWriteTextFile(path, toJson(), error);
 }
 
 bool OkClip::load(const std::string &path, std::string *error) {
-  (void)path;
-  (void)error;
-  return false;
+  std::string text;
+  if (!okReadTextFile(path, &text, error)) {
+    return false;
+  }
+  std::string problem;
+  if (!fromJson(text, &problem)) {
+    okSetError(error, path + ": " + problem);
+    return false;
+  }
+  return true;
 }
