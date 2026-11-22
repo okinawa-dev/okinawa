@@ -1,0 +1,626 @@
+// src/okinawa/importers/gltf.cpp
+#include "gltf.hpp"
+
+#include "../handlers/textures.hpp"
+#include "../item/material.hpp"
+#include "../item/skinned_item.hpp"
+#include "../utils/logger.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cgltf.h>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <glm/glm.hpp>
+#include <glm/gtc/quaternion.hpp>
+#include <glm/gtc/type_ptr.hpp>
+#include <map>
+#include <set>
+#include <stb_image.h>
+#include <string>
+#include <vector>
+
+namespace {
+
+  // Two inverse bind matrices this close (relative to the size of their
+  // entries) describe the same bind pose: exporters write them as floats.
+  const float BIND_TOLERANCE = 1e-4f;
+  const int   INFLUENCES     = 4;
+  const int   IMAGE_CHANNELS = 4;
+
+  std::string resultText(cgltf_result result) {
+    switch (result) {
+    case cgltf_result_data_too_short:
+      return "the data is shorter than it says";
+    case cgltf_result_unknown_format:
+      return "not a glTF file";
+    case cgltf_result_invalid_json:
+      return "invalid JSON";
+    case cgltf_result_invalid_gltf:
+      return "invalid glTF";
+    case cgltf_result_file_not_found:
+      return "file not found";
+    case cgltf_result_io_error:
+      return "read error";
+    case cgltf_result_out_of_memory:
+      return "out of memory";
+    case cgltf_result_legacy_gltf:
+      return "glTF 1.0 is not supported";
+    default:
+      return "error " + std::to_string(static_cast<int>(result));
+    }
+  }
+
+  /** @brief A node's transform in the scene, through all its parents. */
+  glm::mat4 nodeWorld(const cgltf_node *node) {
+    std::array<float, 16> m;
+    cgltf_node_transform_world(node, m.data());
+    return glm::make_mat4(m.data());
+  }
+
+  /** @brief An accessor's values as floats, `components` per element. */
+  bool readFloats(const cgltf_accessor *accessor, size_t components,
+                  std::vector<float> *out) {
+    if (accessor == nullptr ||
+        cgltf_num_components(accessor->type) != components ||
+        accessor->count == 0) {
+      return false;
+    }
+    out->assign(accessor->count * components, 0.0f);
+    return cgltf_accessor_unpack_floats(accessor, out->data(), out->size()) ==
+           out->size();
+  }
+
+  bool sameMatrix(const glm::mat4 &a, const glm::mat4 &b) {
+    for (int c = 0; c < 4; c++) {
+      for (int r = 0; r < 4; r++) {
+        float size = std::max(1.0f, std::fabs(a[c][r]));
+        if (std::fabs(a[c][r] - b[c][r]) > BIND_TOLERANCE * size) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  std::string nameOr(const char *name, const std::string &fallback) {
+    if (name != nullptr && name[0] != '\0') {
+      return std::string(name);
+    }
+    return fallback;
+  }
+
+  /**
+   * @brief One import: the file's data in, one item out.
+   *
+   * A class rather than a function because the steps share what they
+   * learn: which nodes are bones, where each bone stood at bind time,
+   * which textures were made for this file.
+   */
+  class GltfBuilder {
+  public:
+    GltfBuilder(const cgltf_data *source, const std::string &file,
+                OkGltfImporter::Result *result);
+    bool run();
+
+  private:
+    void        note(const std::string &text);
+    void        noteFileFeatures();
+    void        noteMaterialFeatures();
+    void        collectSceneNodes(std::vector<const cgltf_node *> *nodes) const;
+    static void collectBelow(const cgltf_node                *node,
+                             std::vector<const cgltf_node *> *nodes);
+    void        gatherJoints(const std::vector<const cgltf_node *> &nodes);
+    const cgltf_node *rootJointOf(const cgltf_skin *skin, size_t *index) const;
+    bool              buildSkeleton();
+    bool              visit(const cgltf_node *node, int parentBone);
+    int addBoneFor(const cgltf_node *node, int parentBone, bool isJoint);
+    int boneAbove(const cgltf_node *node) const;
+    std::string uniqueName(const cgltf_node *node) const;
+    std::string imagePath(const cgltf_image *image);
+    std::string texturePathFor(const cgltf_material *material);
+    OkMaterial  materialFor(const cgltf_material *material);
+    void addPrimitive(const cgltf_node *node, const cgltf_primitive *primitive,
+                      size_t index);
+    void releaseOwnTextures();
+
+    const cgltf_data       *data;
+    std::string             path;
+    std::filesystem::path   folder;
+    OkGltfImporter::Result *out;
+
+    // Every joint of the skins kept, in the order first seen, and its
+    // inverse bind matrix.
+    std::vector<const cgltf_node *>         jointOrder;
+    std::map<const cgltf_node *, glm::mat4> jointBind;
+    std::set<const cgltf_skin *>            rejectedSkins;
+    // Where each skin's vertex space (its bind shape) stands in the
+    // scene: nodeWorld(root joint) * IBM(root joint). See gatherJoints.
+    std::map<const cgltf_skin *, glm::mat4> skinToScene;
+
+    // The bones: which node each is, where it stood at bind time, and
+    // the inverse of that.
+    std::map<const cgltf_node *, int> boneOf;
+    std::vector<const cgltf_node *>   boneNodes;
+    std::vector<glm::mat4>            bindWorld;
+    std::vector<glm::mat4>            inverseBind;
+    bool                              tooManyBones;
+
+    // Textures this import put in the texture cache, to hand back once
+    // the item holds its own references.
+    std::map<const cgltf_image *, std::string> imagePaths;
+    std::vector<std::string>                   ownTextures;
+
+    OkSkeleton     skeleton;
+    OkItem        *item;
+    OkSkinnedItem *skinnedItem;
+  };
+
+  GltfBuilder::GltfBuilder(const cgltf_data *source, const std::string &file,
+                           OkGltfImporter::Result *result) {
+    data         = source;
+    path         = file;
+    folder       = std::filesystem::path(file).parent_path();
+    out          = result;
+    tooManyBones = false;
+    item         = nullptr;
+    skinnedItem  = nullptr;
+  }
+
+  void GltfBuilder::note(const std::string &text) {
+    if (std::find(out->unsupported.begin(), out->unsupported.end(), text) ==
+        out->unsupported.end()) {
+      out->unsupported.push_back(text);
+    }
+  }
+
+  // Task 13 lists what the file holds and the engine ignores.
+  void GltfBuilder::noteFileFeatures() {}
+
+  void GltfBuilder::noteMaterialFeatures() {}
+
+  void GltfBuilder::collectBelow(const cgltf_node                *node,
+                                 std::vector<const cgltf_node *> *nodes) {
+    nodes->push_back(node);
+    for (size_t c = 0; c < node->children_count; c++) {
+      collectBelow(node->children[c], nodes);
+    }
+  }
+
+  void
+  GltfBuilder::collectSceneNodes(std::vector<const cgltf_node *> *nodes) const {
+    const cgltf_scene *scene = data->scene;
+    if (scene == nullptr && data->scenes_count > 0) {
+      scene = &data->scenes[0];
+    }
+    if (scene != nullptr) {
+      for (size_t i = 0; i < scene->nodes_count; i++) {
+        collectBelow(scene->nodes[i], nodes);
+      }
+      return;
+    }
+    // No scene at all: every tree of nodes is drawn.
+    for (size_t i = 0; i < data->nodes_count; i++) {
+      if (data->nodes[i].parent == nullptr) {
+        collectBelow(&data->nodes[i], nodes);
+      }
+    }
+  }
+
+  // Task 11 reads the skins.
+  void GltfBuilder::gatherJoints(const std::vector<const cgltf_node *> &nodes) {
+    (void)nodes;
+  }
+
+  bool GltfBuilder::buildSkeleton() {
+    return false;
+  }
+
+  bool GltfBuilder::visit(const cgltf_node *node, int parentBone) {
+    (void)node;
+    (void)parentBone;
+    return false;
+  }
+
+  int GltfBuilder::addBoneFor(const cgltf_node *node, int parentBone,
+                              bool isJoint) {
+    (void)node;
+    (void)parentBone;
+    (void)isJoint;
+    return -1;
+  }
+
+  int GltfBuilder::boneAbove(const cgltf_node *node) const {
+    for (const cgltf_node *at = node; at != nullptr; at = at->parent) {
+      std::map<const cgltf_node *, int>::const_iterator found = boneOf.find(at);
+      if (found != boneOf.end()) {
+        return found->second;
+      }
+    }
+    return -1;
+  }
+
+  std::string GltfBuilder::uniqueName(const cgltf_node *node) const {
+    std::string index = std::to_string(cgltf_node_index(data, node));
+    std::string base  = nameOr(node->name, "node" + index);
+    if (skeleton.findBone(base) < 0) {
+      return base;
+    }
+    return base + "#" + index;
+  }
+
+  // Task 10 loads base colour textures.
+  std::string GltfBuilder::imagePath(const cgltf_image *image) {
+    (void)image;
+    return "";
+  }
+
+  std::string GltfBuilder::texturePathFor(const cgltf_material *material) {
+    (void)material;
+    return "";
+  }
+
+  // Base colour and alpha mode only. `doubleSided` and the texture's
+  // sampler (filters, wrapping) are ignored on purpose: the engine draws
+  // both sides of an item anyway (previews and the pixel pass cull
+  // nothing), and the pixel pass samples the base mip level with the
+  // texture's own filter, so a sampler in the file would change nothing
+  // a sprite shows.
+  OkMaterial GltfBuilder::materialFor(const cgltf_material *source) {
+    OkMaterial material;
+    if (source == nullptr) {
+      return material;  // glTF's default material: white, opaque
+    }
+    if (source->has_pbr_metallic_roughness) {
+      const cgltf_float *factor =
+          source->pbr_metallic_roughness.base_color_factor;
+      material.tint[0] = OkGltfImporter::linearToSrgb(factor[0]);
+      material.tint[1] = OkGltfImporter::linearToSrgb(factor[1]);
+      material.tint[2] = OkGltfImporter::linearToSrgb(factor[2]);
+      material.tint[3] = factor[3];  // alpha is coverage, never encoded
+    }
+    if (source->alpha_mode == cgltf_alpha_mode_mask) {
+      material.blend = OK_BLEND_CUTOUT;
+      if (std::fabs(source->alpha_cutoff - 0.5f) > 1e-4f) {
+        note("alpha cutoffs other than 0.5 are drawn at 0.5");
+      }
+    } else if (source->alpha_mode == cgltf_alpha_mode_blend) {
+      material.blend = OK_BLEND_ALPHA;
+    }
+    return material;
+  }
+
+  void GltfBuilder::addPrimitive(const cgltf_node      *node,
+                                 const cgltf_primitive *primitive,
+                                 size_t                 index) {
+    std::string meshIndex = std::to_string(cgltf_mesh_index(data, node->mesh));
+    std::string where     = "mesh '" +
+                            nameOr(node->mesh->name, "mesh" + meshIndex) +
+                            "' primitive " + std::to_string(index);
+    if (primitive->type != cgltf_primitive_type_triangles) {
+      note(where + ": only triangle lists are supported, skipped");
+      return;
+    }
+    if (primitive->has_draco_mesh_compression) {
+      note(where + ": Draco compression is not supported, skipped");
+      return;
+    }
+    if (primitive->targets_count > 0) {
+      note("morph targets ignored");
+    }
+    const cgltf_accessor *positions = nullptr;
+    const cgltf_accessor *normals   = nullptr;
+    const cgltf_accessor *uvs       = nullptr;
+    const cgltf_accessor *joints    = nullptr;
+    const cgltf_accessor *weights   = nullptr;
+    for (size_t a = 0; a < primitive->attributes_count; a++) {
+      const cgltf_attribute &attribute = primitive->attributes[a];
+      if (attribute.type == cgltf_attribute_type_position &&
+          attribute.index == 0) {
+        positions = attribute.data;
+      } else if (attribute.type == cgltf_attribute_type_normal &&
+                 attribute.index == 0) {
+        normals = attribute.data;
+      } else if (attribute.type == cgltf_attribute_type_texcoord) {
+        if (attribute.index == 0) {
+          uvs = attribute.data;
+        } else {
+          note("texture coordinate sets after the first ignored");
+        }
+      } else if (attribute.type == cgltf_attribute_type_joints ||
+                 attribute.type == cgltf_attribute_type_weights) {
+        if (attribute.index != 0) {
+          note("more than four bone influences per vertex: only the first "
+               "four are used");
+        } else if (attribute.type == cgltf_attribute_type_joints) {
+          joints = attribute.data;
+        } else {
+          weights = attribute.data;
+        }
+      } else if (attribute.type == cgltf_attribute_type_color) {
+        note("vertex colours ignored");
+      } else if (attribute.type == cgltf_attribute_type_custom) {
+        note("custom attribute '" + nameOr(attribute.name, "?") + "' ignored");
+      }
+      // Tangents serve normal maps, which are listed with the materials.
+    }
+
+    std::vector<float> position;
+    if (!readFloats(positions, 3, &position)) {
+      note(where + ": no readable positions, skipped");
+      return;
+    }
+    size_t             count = positions->count;
+    std::vector<float> normal;
+    bool               hasNormals =
+        readFloats(normals, 3, &normal) && normal.size() == count * 3;
+    std::vector<float> uv;
+    bool hasUv = readFloats(uvs, 2, &uv) && uv.size() == count * 2;
+
+    std::vector<unsigned int> indices;
+    if (primitive->indices != nullptr) {
+      for (size_t i = 0; i < primitive->indices->count; i++) {
+        cgltf_size v = cgltf_accessor_read_index(primitive->indices, i);
+        if (v >= count) {
+          note(where + ": an index points past the vertices, skipped");
+          return;
+        }
+        indices.push_back(static_cast<unsigned int>(v));
+      }
+    } else {
+      for (size_t i = 0; i < count; i++) {
+        indices.push_back(static_cast<unsigned int>(i));
+      }
+    }
+    indices.resize(indices.size() - indices.size() % 3);
+    if (indices.empty()) {
+      note(where + ": not one whole triangle, skipped");
+      return;
+    }
+
+    // Where the vertices go. A skinned mesh's vertices are written in
+    // its skin's bind-shape space; they are carried into the scene by
+    // the transform the skin's root joint gives that space (see
+    // gatherJoints), and the mesh node's own transform is ignored, as
+    // glTF says. A mesh hanging under a bone is placed at that bone's
+    // bind transform and weighted to it, so it moves with the bone.
+    // Anything else is baked where its node is.
+    bool      skinnedHere = skinnedItem != nullptr && node->skin != nullptr;
+    int       rigidBone   = -1;
+    glm::mat4 place(1.0f);
+    if (skinnedHere) {
+      std::map<const cgltf_skin *, glm::mat4>::const_iterator space =
+          skinToScene.find(node->skin);
+      if (space != skinToScene.end()) {
+        place = space->second;
+      }
+    } else {
+      if (skinnedItem != nullptr) {
+        rigidBone = boneAbove(node);
+      }
+      if (rigidBone >= 0) {
+        size_t b = static_cast<size_t>(rigidBone);
+        place    = bindWorld[b] * glm::inverse(nodeWorld(boneNodes[b])) *
+                   nodeWorld(node);
+      } else {
+        place = nodeWorld(node);
+      }
+    }
+    glm::mat3 normalPlace = glm::transpose(glm::inverse(glm::mat3(place)));
+    // Not `?:` between the two members: that would bind one by reference,
+    // and OkItem defines neither out of class.
+    int stride = OkItem::VERTEX_STRIDE_IN;
+    if (hasNormals) {
+      stride = OkItem::VERTEX_STRIDE;
+    }
+    size_t             step = static_cast<size_t>(stride);
+    std::vector<float> vertices(count * step, 0.0f);
+    for (size_t v = 0; v < count; v++) {
+      glm::vec4 p      = place * glm::vec4(position[v * 3], position[v * 3 + 1],
+                                           position[v * 3 + 2], 1.0f);
+      size_t    at     = v * step;
+      vertices[at]     = p.x;
+      vertices[at + 1] = p.y;
+      vertices[at + 2] = p.z;
+      if (hasUv) {
+        // glTF counts v down from the top of the image; the engine's
+        // textures are uploaded bottom row first.
+        vertices[at + 3] = uv[v * 2];
+        vertices[at + 4] = 1.0f - uv[v * 2 + 1];
+      }
+      if (hasNormals) {
+        glm::vec3 n = normalPlace * glm::vec3(normal[v * 3], normal[v * 3 + 1],
+                                              normal[v * 3 + 2]);
+        float     length = glm::length(n);
+        if (length > 1e-8f) {
+          n = n / length;
+        }
+        vertices[at + 5] = n.x;
+        vertices[at + 6] = n.y;
+        vertices[at + 7] = n.z;
+      }
+    }
+
+    std::string texture      = texturePathFor(primitive->material);
+    OkMaterial  material     = materialFor(primitive->material);
+    size_t      rangesBefore = item->getMaterialCount();
+    long        floats       = static_cast<long>(vertices.size());
+    long        corners      = static_cast<long>(indices.size());
+    if (skinnedHere || rigidBone >= 0) {
+      std::vector<float> jointData(count * INFLUENCES, 0.0f);
+      std::vector<float> weightData(count * INFLUENCES, 0.0f);
+      if (rigidBone >= 0) {
+        for (size_t v = 0; v < count; v++) {
+          jointData[v * INFLUENCES]  = static_cast<float>(rigidBone);
+          weightData[v * INFLUENCES] = 1.0f;
+        }
+      } else {
+        std::vector<float> rawJoints;
+        std::vector<float> rawWeights;
+        bool readable = readFloats(joints, INFLUENCES, &rawJoints) &&
+                        readFloats(weights, INFLUENCES, &rawWeights) &&
+                        rawJoints.size() == count * INFLUENCES &&
+                        rawWeights.size() == count * INFLUENCES;
+        if (!readable) {
+          note(where + ": skinned without readable JOINTS_0 and WEIGHTS_0, "
+                       "drawn unskinned");
+        } else {
+          // The skin numbers its own joints; the item numbers bones.
+          for (size_t k = 0; k < count * INFLUENCES; k++) {
+            size_t local = static_cast<size_t>(rawJoints[k] + 0.5f);
+            if (local >= node->skin->joints_count) {
+              continue;
+            }
+            std::map<const cgltf_node *, int>::const_iterator found =
+                boneOf.find(node->skin->joints[local]);
+            if (found != boneOf.end()) {
+              jointData[k]  = static_cast<float>(found->second);
+              weightData[k] = rawWeights[k];
+            }
+          }
+        }
+      }
+      if (!skinnedItem->addSkinnedMesh(vertices.data(), floats, indices.data(),
+                                       corners, texture, stride,
+                                       jointData.data(), weightData.data())) {
+        note(where + ": refused by the skinned item, skipped");
+        return;
+      }
+    } else {
+      item->addMesh(vertices.data(), floats, indices.data(), corners, texture,
+                    stride);
+    }
+    if (item->getMaterialCount() != rangesBefore + 1) {
+      note(where + ": refused by the item, skipped");
+      return;
+    }
+    item->setRangeMaterial(rangesBefore, material);
+    out->primitiveCount++;
+  }
+
+  void GltfBuilder::releaseOwnTextures() {
+    for (size_t i = 0; i < ownTextures.size(); i++) {
+      OkTextureHandler::getInstance()->removeReference(ownTextures[i]);
+    }
+    ownTextures.clear();
+  }
+
+  bool GltfBuilder::run() {
+    noteFileFeatures();
+    noteMaterialFeatures();
+    std::vector<const cgltf_node *> nodes;
+    collectSceneNodes(&nodes);
+    gatherJoints(nodes);
+
+    std::string name = std::filesystem::path(path).stem().string();
+    if (!jointOrder.empty()) {
+      if (!buildSkeleton()) {
+        return false;
+      }
+      skinnedItem = new OkSkinnedItem(name);
+      item        = skinnedItem;
+      if (!skinnedItem->setSkeleton(skeleton) ||
+          !skinnedItem->setInverseBindMatrices(inverseBind)) {
+        out->error = "'" + path + "': the skeleton could not be bound";
+        delete item;
+        item = nullptr;
+        return false;
+      }
+    } else {
+      item = new OkItem(name);
+    }
+
+    for (size_t i = 0; i < nodes.size(); i++) {
+      const cgltf_node *node = nodes[i];
+      if (node->mesh == nullptr) {
+        continue;
+      }
+      if (node->skin != nullptr && rejectedSkins.count(node->skin) > 0) {
+        continue;
+      }
+      for (size_t p = 0; p < node->mesh->primitives_count; p++) {
+        addPrimitive(node, &node->mesh->primitives[p], p);
+      }
+    }
+    // The ranges hold their own references now; this import's go back.
+    releaseOwnTextures();
+
+    if (out->primitiveCount == 0) {
+      out->error = "'" + path + "' holds no triangles that can be imported";
+      delete item;
+      item = nullptr;
+      return false;
+    }
+    // A skinned item keeps its skin attributes through OkItem::upload()
+    // (its vertex array hook points them again).
+    item->upload();
+    out->item    = item;
+    out->skinned = skinnedItem != nullptr;
+    return true;
+  }
+
+}  // namespace
+
+OkGltfImporter::Result::Result() {
+  item           = nullptr;
+  skinned        = false;
+  primitiveCount = 0;
+}
+
+float OkGltfImporter::linearToSrgb(float linear) {
+  float c = std::min(std::max(linear, 0.0f), 1.0f);
+  if (c <= 0.0031308f) {
+    return c * 12.92f;
+  }
+  if (c >= 1.0f) {
+    return 1.0f;  // the curve's float rounding would give 0.99999994
+  }
+  return 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
+}
+
+bool OkGltfImporter::importFile(const std::string &path, Result *out) {
+  if (out == nullptr) {
+    return false;
+  }
+  *out = Result();
+  cgltf_options options;
+  std::memset(&options, 0, sizeof(options));
+  cgltf_data  *data   = nullptr;
+  cgltf_result parsed = cgltf_parse_file(&options, path.c_str(), &data);
+  if (parsed != cgltf_result_success) {
+    out->error = "Cannot read '" + path + "': " + resultText(parsed);
+    OkLogger::error("Gltf", out->error);
+    return false;
+  }
+  cgltf_result loaded = cgltf_load_buffers(&options, data, path.c_str());
+  if (loaded != cgltf_result_success) {
+    out->error =
+        "Cannot load the buffers of '" + path + "': " + resultText(loaded);
+    OkLogger::error("Gltf", out->error);
+    cgltf_free(data);
+    return false;
+  }
+  cgltf_result valid = cgltf_validate(data);
+  if (valid != cgltf_result_success) {
+    out->error = "'" + path + "' is not valid glTF: " + resultText(valid);
+    OkLogger::error("Gltf", out->error);
+    cgltf_free(data);
+    return false;
+  }
+  GltfBuilder builder(data, path, out);
+  bool        ok = builder.run();
+  cgltf_free(data);
+  if (!ok) {
+    OkLogger::error("Gltf", out->error);
+    return false;
+  }
+  for (size_t i = 0; i < out->unsupported.size(); i++) {
+    OkLogger::warning("Gltf", path + ": " + out->unsupported[i]);
+  }
+  OkLogger::info("Gltf", "Imported '" + path +
+                             "': " + std::to_string(out->primitiveCount) +
+                             " primitive(s)" +
+                             (out->skinned ? ", skinned" : ""));
+  return true;
+}
