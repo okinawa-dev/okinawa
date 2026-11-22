@@ -302,8 +302,11 @@ TEST_CASE("Odd waits answer at once", "[mcp-loop]") {
   REQUIRE(runs == 0);
 }
 
+// Deliberately slow (about 5.5 s): it has to outlast the default bounded
+// wait to show the unbounded one does not give up. Tagged [slow] so a quick
+// run can leave it out with "~[slow]"; the default run keeps it.
 TEST_CASE("A negative timeout waits for the loop however long it takes",
-          "[mcp-loop]") {
+          "[mcp-loop][slow]") {
   OkMcp::setLoopActive(true);
   runs = 0;
   std::atomic<bool> answered(false);
@@ -318,6 +321,9 @@ TEST_CASE("A negative timeout waits for the loop however long it takes",
       std::chrono::duration<double>(OkMcp::LOOP_WAIT_SECONDS + 0.5));
   bool early = answered;
   OkMcp::drainLoop();
+  // A call that queued after the drain would wait for ever: stopping the
+  // loop releases it, so a timing failure fails the test instead of hanging.
+  OkMcp::setLoopActive(false);
   caller.join();
   OkMcp::resetLoop();
   REQUIRE(queued);
@@ -363,6 +369,9 @@ TEST_CASE("A wait for frames with a negative timeout ends when they come",
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
   OkMcp::drainLoop();
   OkMcp::drainLoop();
+  // A waiter that registered after the drains would wait for ever: stopping
+  // the loop releases it, so a timing failure fails instead of hanging.
+  OkMcp::setLoopActive(false);
   waiter.join();
   OkMcp::resetLoop();
   REQUIRE(waiting);
