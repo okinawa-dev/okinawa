@@ -28,6 +28,10 @@
  * rigid parts of a skinned item. The bounding sphere is the bind pose's;
  * a pose that moves the mesh far from it can be culled by a frustum (the
  * previews and the pixel pass draw with no frustum).
+ *
+ * Skinned and instanced together is not supported: the vertex stages
+ * skin only the item's own vertices, and an instanced draw ignores the
+ * skin (see world.vert.glsl).
  */
 class OkSkinnedItem : public OkItem {
 public:
@@ -45,7 +49,9 @@ public:
   /**
    * @brief Take a copy of the skeleton, bind it at its rest pose and pose
    *        it there.
-   * @return false for an empty skeleton or one of more than MAX_BONES.
+   * @return false, keeping the skeleton it had, for an empty skeleton,
+   *         one of more than MAX_BONES, or one too small for a joint the
+   *         stored vertices are weighted to.
    */
   bool              setSkeleton(const OkSkeleton &newSkeleton);
   const OkSkeleton &getSkeleton() const {
@@ -112,17 +118,11 @@ public:
                              const float                  *weightsOfVertex,
                              const std::vector<glm::mat4> &matrices);
 
-  /**
-   * @brief OkItem::upload(), with the skin attributes pointed again.
-   *
-   * Hides the base's (it is not virtual): call it through the skinned
-   * item. Uploading makes a new vertex array, and GL may hand back the
-   * same name the old one had, so comparing names cannot tell the skin
-   * buffer it has to be attached again.
-   */
-  void upload();
-
   void drawSelf() override;
+
+protected:
+  /** @brief The skin attributes are pointed again in the new array. */
+  void _onVertexArrayCreated() override;
 
 private:
   void padInfluences();

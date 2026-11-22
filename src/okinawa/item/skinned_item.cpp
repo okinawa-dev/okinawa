@@ -1,6 +1,7 @@
 // src/okinawa/item/skinned_item.cpp
 #include "skinned_item.hpp"
 
+#include "../shaders/shaders.hpp"
 #include "../utils/logger.hpp"
 #include <algorithm>
 #include <cmath>
@@ -44,6 +45,22 @@ bool OkSkinnedItem::setSkeleton(const OkSkeleton &newSkeleton) {
                                        std::to_string(count) +
                                        " bones cannot be drawn (1 to " +
                                        std::to_string(limit) + ")");
+    return false;
+  }
+  // The vertices already stored must still name bones of the new one,
+  // or the shader would read matrices past the ones sent.
+  float highest = -1.0f;
+  for (size_t i = 0; i < joints.size() && i < weights.size(); i++) {
+    if (weights[i] > 0.0f && joints[i] > highest) {
+      highest = joints[i];
+    }
+  }
+  if (highest >= static_cast<float>(count)) {
+    OkLogger::error("SkinnedItem",
+                    "'" + name + "': its vertices are weighted to bone " +
+                        std::to_string(static_cast<int>(highest)) +
+                        ", which a skeleton of " + std::to_string(count) +
+                        " bones does not have");
     return false;
   }
   skeleton = newSkeleton;
@@ -95,6 +112,10 @@ bool OkSkinnedItem::addSkinnedMesh(const float *vertexData, long vertexCount,
   }
   if (vertexData == nullptr || jointData == nullptr || weightData == nullptr ||
       vertexStride <= 0) {
+    OkLogger::error("SkinnedItem",
+                    "'" + name +
+                        "': skinned geometry needs vertices, joints, weights "
+                        "and a stride above zero");
     return false;
   }
   long  piece = vertexCount / vertexStride;
@@ -243,9 +264,8 @@ void OkSkinnedItem::ensureSkinBuffer() {
   skinDirty = false;
 }
 
-void OkSkinnedItem::upload() {
+void OkSkinnedItem::_onVertexArrayCreated() {
   skinDirty = true;
-  OkItem::upload();
 }
 
 void OkSkinnedItem::drawSelf() {
@@ -256,10 +276,21 @@ void OkSkinnedItem::drawSelf() {
     return;
   }
   ensureSkinBuffer();
-  GLuint prog        = static_cast<GLuint>(program);
-  GLint  skinnedLoc  = glGetUniformLocation(prog, "skinned");
-  GLint  matricesLoc = glGetUniformLocation(prog, "skinMatrices");
-  bool   skinning    = skinnedLoc != -1 && matricesLoc != -1;
+  // Looked up once per program, as OkItem does for itemFade: by the
+  // program's name and by how many have been linked, since a name is
+  // handed out again once its program is gone.
+  static GLuint        cachedProgram    = 0;
+  static unsigned long cachedGeneration = 0;
+  static GLint         skinnedLoc       = -1;
+  static GLint         matricesLoc      = -1;
+  GLuint               prog             = static_cast<GLuint>(program);
+  if (cachedProgram != prog || cachedGeneration != OkShader::generation()) {
+    cachedProgram    = prog;
+    cachedGeneration = OkShader::generation();
+    skinnedLoc       = glGetUniformLocation(prog, "skinned");
+    matricesLoc      = glGetUniformLocation(prog, "skinMatrices");
+  }
+  bool skinning = skinnedLoc != -1 && matricesLoc != -1;
   if (skinning) {
     glUniform1i(skinnedLoc, 1);
     glUniformMatrix4fv(matricesLoc, static_cast<GLsizei>(skinMatrices.size()),

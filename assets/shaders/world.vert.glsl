@@ -39,7 +39,11 @@ uniform float ambientLight;  // flat ambient floor
 // joints arrive as floats -- exact for every index the array holds --
 // and are read only when `skinned` is set, so every other draw ignores
 // locations 8 and 9. A vertex whose weights add up to nothing is left
-// where it is: a rigid piece of a skinned item.
+// where it is: a rigid piece of a skinned item. Skinned and instanced
+// together is not supported: an instanced draw ignores the skin.
+// Normals are turned by mat3(skin), which is right only while every bone
+// scales the same along all its axes (rotation and uniform scale); a
+// bone scaled unevenly would need the inverse transpose.
 layout(location = 8) in vec4 aJoints;
 layout(location = 9) in vec4 aWeights;
 uniform bool skinned;

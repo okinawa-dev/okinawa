@@ -57,6 +57,17 @@ private:
   static void _pointAttributes();
 
 protected:
+  /**
+   * @brief Called every time the item makes itself a new vertex array:
+   *        upload(), updateVertexData(), the constructors.
+   *
+   * For a subclass that points attributes of its own in the array
+   * (OkSkinnedItem): they belong to the array that is gone, and GL often
+   * hands the new one the same name, so comparing names cannot tell.
+   * Called from constructors too, where it reaches only this empty one.
+   */
+  virtual void _onVertexArrayCreated() {}
+
   // Mesh, material and GL state. Protected rather than private because
   // subclasses issue their own draws with the same state: OkBillboard
   // modulates the tint per frame, OkInstancedItem replaces the draw call

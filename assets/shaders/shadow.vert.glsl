@@ -5,6 +5,7 @@
 // Only the position matters, but the instancing attributes are read too
 // so instanced objects cast shadows in the right place, and the skinning
 // ones so a posed body casts its posed shadow (see world.vert.glsl).
+// Skinned and instanced together is not supported: instancing wins.
 
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec2 aTexCoord;

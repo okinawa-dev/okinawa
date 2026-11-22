@@ -445,6 +445,7 @@ void OkItem::_initVertexArray(GLuint useVbo, GLuint useEbo) {
     VAO = 0;
   }
   glGenVertexArrays(1, &VAO);
+  _onVertexArrayCreated();
   if (useVbo == 0) {
     return;  // an empty array, to be filled by the caller that owns it
   }

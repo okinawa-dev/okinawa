@@ -275,3 +275,27 @@ TEST_CASE("A skeleton with more bones than the shader holds is refused",
   OkSkinnedItem item("too-many");
   REQUIRE_FALSE(item.setSkeleton(chain));
 }
+
+TEST_CASE("A new skeleton must still hold every weighted joint", "[skinned]") {
+  TestGLFWContext context;
+  OkSkinnedItem   item("body");
+  REQUIRE(item.setSkeleton(rootAndArm()));
+  std::vector<float>        quad    = square(1.0f, 0.0f, 0.1f);
+  std::vector<unsigned int> faces   = squareFaces();
+  std::vector<float>        joints  = repeat4(1, 0, 0, 0, 4);
+  std::vector<float>        weights = repeat4(1, 0, 0, 0, 4);
+  REQUIRE(item.addSkinnedMesh(quad.data(), static_cast<long>(quad.size()),
+                              faces.data(), static_cast<long>(faces.size()), "",
+                              5, joints.data(), weights.data()));
+  // One bone: the vertices on the arm would point past the matrices.
+  OkSkeleton alone;
+  alone.addBone("root", -1, glm::vec3(0.0f), identity());
+  REQUIRE_FALSE(item.setSkeleton(alone));
+  REQUIRE(item.getSkeleton().getBoneCount() == 2);
+  REQUIRE(item.getSkinMatrices().size() == 2);
+  // Three bones still hold joint 1.
+  OkSkeleton more = rootAndArm();
+  more.addBone("hand", 1, glm::vec3(0.5f, 0.0f, 0.0f), identity());
+  REQUIRE(item.setSkeleton(more));
+  REQUIRE(item.getSkeleton().getBoneCount() == 3);
+}
