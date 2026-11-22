@@ -1,0 +1,107 @@
+// src/okinawa/render/pixel_pass.hpp
+#ifndef OK_PIXEL_PASS_HPP
+#define OK_PIXEL_PASS_HPP
+
+#include "../core/gl_config.hpp"
+#include "palette.hpp"
+#include <array>
+#include <cstddef>
+
+class OkObject;
+class OkRenderTarget;
+
+/**
+ * @brief Draw objects into a render target as pixel art: one key light
+ *        cut into bands plus ambient, a 1 px outline, a limited palette,
+ *        and no antialiasing.
+ *
+ * Made for sprites: the target is the sprite's size and every pixel of it
+ * is fully covered or transparent. Objects go through the engine's own
+ * world vertex stage, so what is drawn -- skinned, instanced, placed by
+ * its parents -- is what a frame would draw; what changes is how a
+ * pixel is coloured. The surface colour is the item's own: texture
+ * (sampled at its base level), fill colour and material tint. Tint
+ * masks, fog, shadows and point lights belong to a world and are not
+ * used.
+ *
+ * Owns GL objects: make and use it on the loop thread. Its buffers
+ * follow the size of whatever target it last drew into.
+ */
+class OkPixelPass {
+public:
+  /// Colours a palette extracted for a sprite starts with.
+  static const int DEFAULT_PALETTE_SIZE = 16;
+  /// Light bands by default.
+  static const int DEFAULT_BANDS = 3;
+  /// Objects one render can tell apart for outlines (ids 1..255).
+  static const int MAX_OBJECTS = 255;
+
+  struct Settings {
+    /// The way the key light travels (from the light), any length, in
+    /// WORLD space -- the space the objects stand in, not the camera's.
+    /// Rendering one pose from several view cameras keeps the light
+    /// fixed on the body; to keep it fixed on the screen instead, turn
+    /// this with the camera.
+    std::array<float, 3> keyDirection;
+    std::array<float, 3> keyColor;
+    /// How bright the darkest band is, 0..1.
+    float ambient;
+    /// How many steps the light is cut into; 1 is flat.
+    int bands;
+    /// Draw the outline.
+    bool outline;
+    /// Outline in the palette's darkest colour when there is a palette.
+    bool outlineFromPalette;
+    /// The outline colour otherwise.
+    std::array<float, 3> outlineColor;
+    /// A step in depth (world units) beyond which one object's pixels
+    /// are an edge: about 5 % of the model's height is a good start.
+    float depthEdge;
+    /// Colours allowed; empty keeps every colour.
+    OkPalette palette;
+
+    Settings();
+  };
+
+  OkPixelPass();
+  ~OkPixelPass();
+  OkPixelPass(const OkPixelPass &)            = delete;
+  OkPixelPass &operator=(const OkPixelPass &) = delete;
+
+  /**
+   * @brief Draw the objects into the target with these matrices.
+   *
+   * The target is overwritten entirely. Puts back the framebuffer,
+   * viewport, program, frustum and switches it found, so it can be
+   * called from inside another pass. Nothing is culled.
+   *
+   * @param objects may contain nulls. The i-th object (and its
+   *        children) is object i + 1 for the outline between objects.
+   * @return false when the target is not valid or the shaders did not
+   *         build.
+   */
+  bool render(OkRenderTarget &target, const float *viewMatrix,
+              const float *projMatrix, OkObject *const *objects, size_t count,
+              const Settings &settings);
+
+  /** @brief The colour the outline will be drawn in. */
+  static std::array<float, 3> outlineColorFor(const Settings &settings);
+
+private:
+  bool ensurePrograms();
+  bool ensureBuffers(int width, int height);
+  void releaseBuffers();
+
+  GLuint surfaceProgram;
+  GLuint resolveProgram;
+  GLuint quadVao;
+  GLuint framebuffer;
+  GLuint albedoTex;
+  GLuint normalIdTex;
+  GLuint depthTex;
+  GLuint depthBuffer;
+  int    width;
+  int    height;
+};
+
+#endif

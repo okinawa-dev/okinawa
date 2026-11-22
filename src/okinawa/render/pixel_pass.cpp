@@ -1,0 +1,369 @@
+// src/okinawa/render/pixel_pass.cpp
+#include "pixel_pass.hpp"
+
+#include "../config/config.hpp"
+#include "../core/object.hpp"
+#include "../item/item.hpp"
+#include "../math/frustum.hpp"
+#include "../shaders/shaders.hpp"
+#include "../utils/assets.hpp"
+#include "../utils/logger.hpp"
+#include "render_target.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+
+  // The key light over the left shoulder and from above, like a
+  // preview's: a flat face reads as facing the viewer, a side as turning.
+  const float DEFAULT_KEY_X   = -0.40f;
+  const float DEFAULT_KEY_Y   = -0.82f;
+  const float DEFAULT_KEY_Z   = -0.41f;
+  const float DEFAULT_AMBIENT = 0.35f;
+  const float DEFAULT_EDGE    = 0.1f;
+  // Without a palette: a near black with a little violet in it.
+  const float DEFAULT_OUTLINE_R = 0.08f;
+  const float DEFAULT_OUTLINE_G = 0.06f;
+  const float DEFAULT_OUTLINE_B = 0.10f;
+  // What an empty pixel's distance is cleared to: farther than anything.
+  const float  FAR_DEPTH     = 1.0e30f;
+  const size_t MATRIX_FLOATS = 16;
+
+  void setFloat(GLuint program, const char *name, float value) {
+    GLint loc = glGetUniformLocation(program, name);
+    if (loc != -1) {
+      glUniform1f(loc, value);
+    }
+  }
+
+  void setInt(GLuint program, const char *name, int value) {
+    GLint loc = glGetUniformLocation(program, name);
+    if (loc != -1) {
+      glUniform1i(loc, value);
+    }
+  }
+
+  void setVec3(GLuint program, const char *name,
+               const std::array<float, 3> &v) {
+    GLint loc = glGetUniformLocation(program, name);
+    if (loc != -1) {
+      glUniform3f(loc, v[0], v[1], v[2]);
+    }
+  }
+
+  GLuint makeTexture(GLint internalFormat, GLenum format, GLenum type, int w,
+                     int h) {
+    GLuint texture = 0;
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, w, h, 0, format, type,
+                 nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    return texture;
+  }
+
+}  // namespace
+
+const int OkPixelPass::DEFAULT_PALETTE_SIZE;
+const int OkPixelPass::DEFAULT_BANDS;
+const int OkPixelPass::MAX_OBJECTS;
+
+OkPixelPass::Settings::Settings() {
+  keyDirection[0] = DEFAULT_KEY_X;
+  keyDirection[1] = DEFAULT_KEY_Y;
+  keyDirection[2] = DEFAULT_KEY_Z;
+  keyColor.fill(1.0f);
+  ambient            = DEFAULT_AMBIENT;
+  bands              = DEFAULT_BANDS;
+  outline            = true;
+  outlineFromPalette = true;
+  outlineColor[0]    = DEFAULT_OUTLINE_R;
+  outlineColor[1]    = DEFAULT_OUTLINE_G;
+  outlineColor[2]    = DEFAULT_OUTLINE_B;
+  depthEdge          = DEFAULT_EDGE;
+}
+
+OkPixelPass::OkPixelPass() {
+  surfaceProgram = 0;
+  resolveProgram = 0;
+  quadVao        = 0;
+  framebuffer    = 0;
+  albedoTex      = 0;
+  normalIdTex    = 0;
+  depthTex       = 0;
+  depthBuffer    = 0;
+  width          = 0;
+  height         = 0;
+}
+
+OkPixelPass::~OkPixelPass() {
+  releaseBuffers();
+  if (surfaceProgram != 0) {
+    glDeleteProgram(surfaceProgram);
+  }
+  if (resolveProgram != 0) {
+    glDeleteProgram(resolveProgram);
+  }
+  if (quadVao != 0) {
+    glDeleteVertexArrays(1, &quadVao);
+  }
+}
+
+std::array<float, 3> OkPixelPass::outlineColorFor(const Settings &settings) {
+  if (settings.outlineFromPalette && settings.palette.getSize() > 0) {
+    return settings.palette.getColor(settings.palette.darkest());
+  }
+  return settings.outlineColor;
+}
+
+bool OkPixelPass::ensurePrograms() {
+  if (surfaceProgram != 0 && resolveProgram != 0) {
+    return true;
+  }
+  if (surfaceProgram == 0) {
+    surfaceProgram = OkShader::createProgram(
+        OkAssets::loadShaderSource("world.vert.glsl"),
+        OkAssets::loadShaderSource("pixel_surface.frag.glsl"));
+  }
+  if (resolveProgram == 0) {
+    resolveProgram = OkShader::createProgram(
+        OkAssets::loadShaderSource("post.vert.glsl"),
+        OkAssets::loadShaderSource("pixel_resolve.frag.glsl"));
+  }
+  if (quadVao == 0) {
+    glGenVertexArrays(1, &quadVao);  // the full-screen triangle needs none
+  }
+  if (surfaceProgram == 0 || resolveProgram == 0) {
+    OkLogger::error("PixelPass", "The pixel pass shaders did not build");
+    return false;
+  }
+  return true;
+}
+
+void OkPixelPass::releaseBuffers() {
+  if (framebuffer != 0) {
+    glDeleteFramebuffers(1, &framebuffer);
+    framebuffer = 0;
+  }
+  GLuint textures[3] = {albedoTex, normalIdTex, depthTex};
+  for (int i = 0; i < 3; i++) {
+    if (textures[i] != 0) {
+      glDeleteTextures(1, &textures[i]);
+    }
+  }
+  albedoTex   = 0;
+  normalIdTex = 0;
+  depthTex    = 0;
+  if (depthBuffer != 0) {
+    glDeleteRenderbuffers(1, &depthBuffer);
+    depthBuffer = 0;
+  }
+  width  = 0;
+  height = 0;
+}
+
+bool OkPixelPass::ensureBuffers(int newWidth, int newHeight) {
+  if (framebuffer != 0 && newWidth == width && newHeight == height) {
+    return true;
+  }
+  releaseBuffers();
+  GLint previous = 0;
+  glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previous);
+  albedoTex =
+      makeTexture(GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, newWidth, newHeight);
+  normalIdTex = makeTexture(GL_RGBA16F, GL_RGBA, GL_FLOAT, newWidth, newHeight);
+  depthTex    = makeTexture(GL_R32F, GL_RED, GL_FLOAT, newWidth, newHeight);
+  glBindTexture(GL_TEXTURE_2D, 0);
+  glGenRenderbuffers(1, &depthBuffer);
+  glBindRenderbuffer(GL_RENDERBUFFER, depthBuffer);
+  glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, newWidth,
+                        newHeight);
+  glBindRenderbuffer(GL_RENDERBUFFER, 0);
+  glGenFramebuffers(1, &framebuffer);
+  glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                         albedoTex, 0);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D,
+                         normalIdTex, 0);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT2, GL_TEXTURE_2D,
+                         depthTex, 0);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
+                            GL_RENDERBUFFER, depthBuffer);
+  GLenum drawBuffers[3] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1,
+                           GL_COLOR_ATTACHMENT2};
+  glDrawBuffers(3, drawBuffers);
+  GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+  glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previous));
+  if (status != GL_FRAMEBUFFER_COMPLETE) {
+    OkLogger::error("PixelPass", "Incomplete framebuffer (status " +
+                                     std::to_string(static_cast<int>(status)) +
+                                     ")");
+    releaseBuffers();
+    return false;
+  }
+  width  = newWidth;
+  height = newHeight;
+  return true;
+}
+
+bool OkPixelPass::render(OkRenderTarget &target, const float *viewMatrix,
+                         const float *projMatrix, OkObject *const *objects,
+                         size_t count, const Settings &settings) {
+  if (!target.isValid() || viewMatrix == nullptr || projMatrix == nullptr ||
+      (objects == nullptr && count > 0)) {
+    return false;
+  }
+  if (!ensurePrograms() ||
+      !ensureBuffers(target.getWidth(), target.getHeight())) {
+    return false;
+  }
+
+  // Everything touched is borrowed from whoever called, and goes back.
+  const OkFrustum *previousFrustum = OkFrustum::getActive();
+  GLint            previousProgram = 0;
+  glGetIntegerv(GL_CURRENT_PROGRAM, &previousProgram);
+  GLint previousFramebuffer = 0;
+  glGetIntegerv(GL_FRAMEBUFFER_BINDING, &previousFramebuffer);
+  std::array<GLint, 4> previousViewport;
+  glGetIntegerv(GL_VIEWPORT, previousViewport.data());
+  GLboolean previousDepthTest = glIsEnabled(GL_DEPTH_TEST);
+  GLboolean previousCull      = glIsEnabled(GL_CULL_FACE);
+  GLboolean previousBlend     = glIsEnabled(GL_BLEND);
+  GLboolean previousDepthMask = GL_TRUE;
+  glGetBooleanv(GL_DEPTH_WRITEMASK, &previousDepthMask);
+  GLint previousDepthFunc = GL_LESS;
+  glGetIntegerv(GL_DEPTH_FUNC, &previousDepthFunc);
+  GLint previousActiveUnit = GL_TEXTURE0;
+  glGetIntegerv(GL_ACTIVE_TEXTURE, &previousActiveUnit);
+  // The textures on the three units the resolve stage binds.
+  std::array<GLint, 3> previousTextures = {0, 0, 0};
+  for (int unit = 0; unit < 3; unit++) {
+    glActiveTexture(static_cast<GLenum>(GL_TEXTURE0 + unit));
+    glGetIntegerv(GL_TEXTURE_BINDING_2D,
+                  &previousTextures[static_cast<size_t>(unit)]);
+  }
+  glActiveTexture(GL_TEXTURE0);
+  std::array<float, MATRIX_FLOATS> previousView;
+  std::memcpy(previousView.data(), OkItem::getPassView(),
+              sizeof(float) * MATRIX_FLOATS);
+  // A sprite is not a debugging view: no wireframe overlay in it.
+  bool previousWireframe = OkConfig::getBool("graphics.wireframe");
+  OkConfig::setBool("graphics.wireframe", false);
+  OkFrustum::setActive(nullptr);
+
+  // 1. What every pixel is.
+  glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+  glViewport(0, 0, width, height);
+  std::array<GLfloat, 4> empty  = {0.0f, 0.0f, 0.0f, 0.0f};
+  std::array<GLfloat, 4> beyond = {FAR_DEPTH, 0.0f, 0.0f, 0.0f};
+  glClearBufferfv(GL_COLOR, 0, empty.data());
+  glClearBufferfv(GL_COLOR, 1, empty.data());
+  glClearBufferfv(GL_COLOR, 2, beyond.data());
+  glDepthMask(GL_TRUE);
+  glClear(GL_DEPTH_BUFFER_BIT);
+  glEnable(GL_DEPTH_TEST);
+  glDepthFunc(GL_LESS);
+  glDisable(GL_BLEND);
+  // Both sides: one object, nothing to gain from culling, and a hole
+  // wherever an exporter wound a face the other way round.
+  glDisable(GL_CULL_FACE);
+  glUseProgram(surfaceProgram);
+  glUniformMatrix4fv(glGetUniformLocation(surfaceProgram, "view"), 1, GL_FALSE,
+                     viewMatrix);
+  glUniformMatrix4fv(glGetUniformLocation(surfaceProgram, "projection"), 1,
+                     GL_FALSE, projMatrix);
+  OkItem::setPassView(viewMatrix);
+  setInt(surfaceProgram, "instanced", 0);
+  setInt(surfaceProgram, "skinned", 0);
+  setFloat(surfaceProgram, "lightingOn", 0.0f);
+  setInt(surfaceProgram, "texture0", 0);
+  GLint idLoc = glGetUniformLocation(surfaceProgram, "pixelObjectId");
+  int   limit = MAX_OBJECTS;
+  for (size_t i = 0; i < count; i++) {
+    if (objects[i] == nullptr) {
+      continue;
+    }
+    int id = std::min(static_cast<int>(i) + 1, limit);
+    if (idLoc != -1) {
+      glUniform1f(idLoc, static_cast<float>(id));
+    }
+    objects[i]->draw();
+  }
+
+  // 2. How every pixel of the target is coloured.
+  glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previousFramebuffer));
+  glViewport(previousViewport[0], previousViewport[1], previousViewport[2],
+             previousViewport[3]);
+  target.bind();
+  glDisable(GL_DEPTH_TEST);
+  glDisable(GL_BLEND);
+  glUseProgram(resolveProgram);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, albedoTex);
+  glActiveTexture(GL_TEXTURE1);
+  glBindTexture(GL_TEXTURE_2D, normalIdTex);
+  glActiveTexture(GL_TEXTURE2);
+  glBindTexture(GL_TEXTURE_2D, depthTex);
+  setInt(resolveProgram, "albedoTex", 0);
+  setInt(resolveProgram, "normalIdTex", 1);
+  setInt(resolveProgram, "depthTex", 2);
+  setVec3(resolveProgram, "keyDirection", settings.keyDirection);
+  setVec3(resolveProgram, "keyColor", settings.keyColor);
+  setFloat(resolveProgram, "ambient",
+           std::min(std::max(settings.ambient, 0.0f), 1.0f));
+  setInt(resolveProgram, "bands", std::max(settings.bands, 1));
+  setInt(resolveProgram, "outlineOn", settings.outline ? 1 : 0);
+  setVec3(resolveProgram, "outlineColor", outlineColorFor(settings));
+  setFloat(resolveProgram, "depthEdge", settings.depthEdge);
+  int                paletteSize = settings.palette.getSize();
+  std::vector<float> colors;
+  for (int i = 0; i < paletteSize; i++) {
+    const std::array<float, 3> &c = settings.palette.getColor(i);
+    colors.push_back(c[0]);
+    colors.push_back(c[1]);
+    colors.push_back(c[2]);
+  }
+  setInt(resolveProgram, "paletteSize", paletteSize);
+  GLint paletteLoc = glGetUniformLocation(resolveProgram, "palette");
+  if (paletteLoc != -1 && paletteSize > 0) {
+    glUniform3fv(paletteLoc, paletteSize, colors.data());
+  }
+  glBindVertexArray(quadVao);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+  glBindVertexArray(0);
+  target.unbind();
+
+  // Put it all back.
+  for (int unit = 2; unit >= 0; unit--) {
+    glActiveTexture(static_cast<GLenum>(GL_TEXTURE0 + unit));
+    glBindTexture(
+        GL_TEXTURE_2D,
+        static_cast<GLuint>(previousTextures[static_cast<size_t>(unit)]));
+  }
+  glActiveTexture(static_cast<GLenum>(previousActiveUnit));
+  glDepthFunc(static_cast<GLenum>(previousDepthFunc));
+  OkConfig::setBool("graphics.wireframe", previousWireframe);
+  OkFrustum::setActive(previousFrustum);
+  OkItem::setPassView(previousView.data());
+  glUseProgram(static_cast<GLuint>(previousProgram));
+  glDepthMask(previousDepthMask);
+  if (previousDepthTest == GL_TRUE) {
+    glEnable(GL_DEPTH_TEST);
+  } else {
+    glDisable(GL_DEPTH_TEST);
+  }
+  if (previousCull == GL_TRUE) {
+    glEnable(GL_CULL_FACE);
+  }
+  if (previousBlend == GL_TRUE) {
+    glEnable(GL_BLEND);
+  }
+  return true;
+}

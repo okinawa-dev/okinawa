@@ -1,0 +1,100 @@
+#version 410
+#pragma shader_stage(fragment)
+
+// The pixel-art pass, second stage: light, outline and palette, one
+// pixel of the target at a time, from what the first stage left. Every
+// pixel comes out fully covered or empty.
+
+uniform sampler2D albedoTex;    // rgb surface colour, a = covered
+uniform sampler2D normalIdTex;  // rgb normal * 0.5 + 0.5, a = id / 255
+uniform sampler2D depthTex;     // r = distance from the eye
+
+// World space, like the normals the surface stage wrote: the light stays
+// on the body whichever way the camera looks at it.
+uniform vec3  keyDirection;  // the way the key light travels
+uniform vec3  keyColor;
+uniform float ambient;       // how bright the darkest band is, 0..1
+uniform int   bands;         // how many steps the light is cut into
+
+uniform int   outlineOn;
+uniform vec3  outlineColor;
+uniform float depthEdge;     // a step in depth beyond this is an edge
+
+const int    MAX_PALETTE = 64;  // OkPalette::MAX_COLORS
+uniform vec3 palette[MAX_PALETTE];
+uniform int  paletteSize;       // 0 keeps the colours as they come
+
+out vec4 FragColor;
+
+bool coveredAt(ivec2 p, ivec2 size) {
+  if (p.x < 0 || p.y < 0 || p.x >= size.x || p.y >= size.y) {
+    return false;  // past the edge counts as empty
+  }
+  return texelFetch(albedoTex, p, 0).a > 0.5;
+}
+
+// Whether pixel p, of object `id` at `depth`, is on an edge against its
+// neighbour q. The outline goes on the far side of every edge, so the
+// nearer shape keeps all its pixels.
+bool edgeAgainst(ivec2 q, ivec2 size, float id, float depth) {
+  if (!coveredAt(q, size)) {
+    return true;  // the silhouette
+  }
+  float qid   = texelFetch(normalIdTex, q, 0).a;
+  float qdepth = texelFetch(depthTex, q, 0).r;
+  if (abs(qid - id) > 0.5 / 255.0) {
+    // Another object: the one behind takes the line; on a tie, the
+    // higher id.
+    return qdepth < depth || (qdepth == depth && qid < id);
+  }
+  return depth - qdepth > depthEdge;  // a fold of the same object
+}
+
+vec3 quantize(vec3 c) {
+  if (paletteSize <= 0) {
+    return c;
+  }
+  int   best     = 0;
+  float bestDist = 1.0e9;
+  for (int i = 0; i < MAX_PALETTE; i++) {
+    if (i >= paletteSize) {
+      break;
+    }
+    vec3  d    = c - palette[i];
+    float dist = dot(d, d);
+    if (dist < bestDist) {  // ties keep the lower index, like OkPalette
+      bestDist = dist;
+      best     = i;
+    }
+  }
+  return palette[best];
+}
+
+void main() {
+  ivec2 size = textureSize(albedoTex, 0);
+  ivec2 p    = ivec2(gl_FragCoord.xy);
+  if (!coveredAt(p, size)) {
+    FragColor = vec4(0.0);
+    return;
+  }
+  float id    = texelFetch(normalIdTex, p, 0).a;
+  float depth = texelFetch(depthTex, p, 0).r;
+  if (outlineOn == 1 &&
+      (edgeAgainst(p + ivec2(1, 0), size, id, depth) ||
+       edgeAgainst(p + ivec2(-1, 0), size, id, depth) ||
+       edgeAgainst(p + ivec2(0, 1), size, id, depth) ||
+       edgeAgainst(p + ivec2(0, -1), size, id, depth))) {
+    FragColor = vec4(quantize(outlineColor), 1.0);
+    return;
+  }
+  vec3  albedo  = texelFetch(albedoTex, p, 0).rgb;
+  vec3  n       = normalize(texelFetch(normalIdTex, p, 0).rgb * 2.0 - 1.0);
+  float lambert = clamp(dot(n, -normalize(keyDirection)), 0.0, 1.0);
+  float shade   = 1.0;
+  if (bands > 1) {
+    float level = min(floor(lambert * float(bands)), float(bands - 1));
+    shade       = level / float(bands - 1);
+  }
+  vec3 light = vec3(ambient) + (1.0 - ambient) * shade * keyColor;
+  FragColor  = vec4(quantize(albedo * light), 1.0);
+}
