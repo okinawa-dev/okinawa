@@ -252,11 +252,11 @@ bool OkSkeleton::fromJson(const std::string &text, std::string *error) {
       std::string parentName = bone.at("parent").get<std::string>();
       parent                 = parsed.findBone(parentName);
       if (parent < 0) {
-        std::string text = where;
-        text += ": parent '";
-        text += parentName;
-        text += "' is not an earlier bone";
-        okSetError(error, text);
+        std::string message = where;
+        message += ": parent '";
+        message += parentName;
+        message += "' is not an earlier bone";
+        okSetError(error, message);
         return false;
       }
     }
