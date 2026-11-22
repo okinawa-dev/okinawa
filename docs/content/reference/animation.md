@@ -182,7 +182,9 @@ camera's zoom, pan, orbit and view distance, the spectator camera's flight,
 the ground and pan controllers' steps and facing, a billboard's facing and
 camera offset, the following cameras' placement (third-person, top-down and
 fixed: each puts itself where it would be unparented), the skybox's dome and
-sun disc, and the MCP `view` tool's `x`, `y`, `z`. So a camera on a
+sun disc (never parented today: the skybox owns them and keeps them out of
+any tree, so for them world and local are the same), and the MCP `view`
+tool's `x`, `y`, `z`. So a camera on a
 turned rig turns the way the mouse says, and a view passed back to `view`
 is the same view. `look()` on a camera placed by a local matrix logs a
 warning and does nothing: its angles are not read.
