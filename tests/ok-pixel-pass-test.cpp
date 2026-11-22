@@ -207,3 +207,21 @@ TEST_CASE("The pass puts back the state it found", "[pixel-pass]") {
   glDisable(GL_CULL_FACE);
   delete grey;
 }
+
+TEST_CASE("A blended material is drawn solid, lit like any other",
+          "[pixel-pass]") {
+  TestGLFWContext context;
+  OkPixelPass     pass;
+  OkItem         *pane = quad("pane", 2.0f, -1.0f, 0.8f, 0.8f, 0.8f);
+  pane->setBlendMode(OK_BLEND_ALPHA);
+  pane->setOpacity(0.9f);
+  std::vector<OkObject *> objects(1, pane);
+  OkPixelPass::Settings   settings = flat();
+  settings.keyDirection            = {0.0f, 0.0f, -1.0f};
+  std::array<int, 4> pixel         = at(draw(pass, settings, objects), 4, 4);
+  // Blended, the normal and id target kept its clear value: ambient.
+  REQUIRE(near(pixel[0], 204));
+  REQUIRE(pixel[3] == 255);
+  REQUIRE_FALSE(OkItem::inOpaquePass());
+  delete pane;
+}

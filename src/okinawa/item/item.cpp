@@ -587,6 +587,14 @@ bool OkItem::inShadowPass() {
   return g_shadowPass;
 }
 
+static bool g_opaquePass = false;
+void        OkItem::setOpaquePass(bool on) {
+  g_opaquePass = on;
+}
+bool OkItem::inOpaquePass() {
+  return g_opaquePass;
+}
+
 // The view of the pass being drawn, column-major; the identity until a
 // pass says otherwise.
 static std::array<float, 16> g_passView = {
@@ -740,6 +748,10 @@ bool OkItem::drawsInPass(bool blendedPass) const {
   if (inShadowPass() && blendedPass) {
     return false;
   }
+  // Everything at once, solid, when a pass asks for it.
+  if (inOpaquePass()) {
+    return !blendedPass;
+  }
   if (materials.empty()) {
     return material.isBlended() == want;
   }
@@ -868,7 +880,7 @@ void OkItem::_beginMaterial(unsigned int program, const OkMaterial &mat) {
   // nothing leaves a quarter (its alpha squared), over a solid wall
   // three quarters. Coverage adds as "over" does whatever the colour
   // does, so the additive mode covers the same way.
-  if (mat.isBlended() && !inShadowPass()) {
+  if (mat.isBlended() && !inShadowPass() && !inOpaquePass()) {
     glEnable(GL_BLEND);
     glBlendFuncSeparate(GL_SRC_ALPHA,
                         mat.blend == OK_BLEND_ADDITIVE ? GL_ONE
@@ -881,7 +893,7 @@ void OkItem::_beginMaterial(unsigned int program, const OkMaterial &mat) {
 void OkItem::_endMaterial(unsigned int program, const OkMaterial &mat) {
   const MaterialLocations &loc =
       materialLocations(static_cast<GLuint>(program));
-  if (mat.isBlended() && !inShadowPass()) {
+  if (mat.isBlended() && !inShadowPass() && !inOpaquePass()) {
     glDepthMask(GL_TRUE);
     glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE,
                         GL_ONE_MINUS_SRC_ALPHA);
@@ -1080,7 +1092,10 @@ void OkItem::drawSelf() {
     // would be painted over by it.
     std::vector<size_t> order;
     for (size_t mi = 0; mi < passes; mi++) {
-      if (_materialOf(mi).isBlended() == blendedPass) {
+      bool inThisPass = g_opaquePass
+                            ? !blendedPass
+                            : _materialOf(mi).isBlended() == blendedPass;
+      if (inThisPass) {
         order.push_back(mi);
       }
     }

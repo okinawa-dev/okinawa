@@ -257,6 +257,11 @@ bool OkPixelPass::render(OkRenderTarget &target, const float *viewMatrix,
   bool previousWireframe = OkConfig::getBool("graphics.wireframe");
   OkConfig::setBool("graphics.wireframe", false);
   OkFrustum::setActive(nullptr);
+  // Every material solid: blending would mix the normal and id target
+  // with its clear value, and a pane left out of the depth buffer would
+  // have its pixels taken by whatever is behind it.
+  bool previousOpaque = OkItem::inOpaquePass();
+  OkItem::setOpaquePass(true);
 
   // 1. What every pixel is.
   glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
@@ -296,6 +301,7 @@ bool OkPixelPass::render(OkRenderTarget &target, const float *viewMatrix,
     }
     objects[i]->draw();
   }
+  OkItem::setOpaquePass(previousOpaque);
 
   // 2. How every pixel of the target is coloured.
   glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previousFramebuffer));

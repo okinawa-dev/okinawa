@@ -442,7 +442,17 @@ public:
   static void         setPassView(const float *viewMatrix);
   static const float *getPassView();
   static bool         inShadowPass();
-  bool                getWireframeGlobal() const {
+  /**
+   * @brief Draw every material solid, set by a pass around its draws.
+   *
+   * While on, a blended material draws in the solid pass with blending
+   * off and depth writes on, like any other (a cutout still cuts): a
+   * pass that writes more than a colour -- the pixel pass's normals and
+   * ids -- must not have them mixed with what was there.
+   */
+  static void setOpaquePass(bool on);
+  static bool inOpaquePass();
+  bool        getWireframeGlobal() const {
     return wireframeGlobal;
   }
   void setWireframeColor(float r, float g, float b) {
