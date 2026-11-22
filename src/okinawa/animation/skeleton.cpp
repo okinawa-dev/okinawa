@@ -1,5 +1,6 @@
 // src/okinawa/animation/skeleton.cpp
 #include "skeleton.hpp"
+#include "animation-json.hpp"
 
 #include <cmath>
 #include <glm/glm.hpp>
@@ -11,6 +12,8 @@ namespace {
 
   // Below this a quaternion has no direction to normalise to.
   const float MIN_QUAT_LENGTH = 1e-6f;
+
+  const char *const SKELETON_FORMAT = "okinawa-skeleton";
 
 }  // namespace
 
@@ -160,27 +163,121 @@ void OkSkeleton::decompose(const glm::mat4 &matrix, glm::vec3 *translation,
   }
 }
 
-// The JSON format arrives in the next task.
 std::string OkSkeleton::toJson() const {
-  return "";
+  nlohmann::json doc;
+  int            version = FORMAT_VERSION;
+  doc["format"]          = SKELETON_FORMAT;
+  doc["version"]         = version;
+  nlohmann::json list    = nlohmann::json::array();
+  for (size_t i = 0; i < bones.size(); i++) {
+    nlohmann::json bone;
+    bone["name"] = bones[i].name;
+    if (bones[i].parent < 0) {
+      bone["parent"] = nullptr;
+    } else {
+      bone["parent"] = bones[static_cast<size_t>(bones[i].parent)].name;
+    }
+    bone["translation"] = okVec3Json(bones[i].translation);
+    bone["rotation"]    = okQuatJson(bones[i].rotation);
+    bone["scale"]       = okVec3Json(bones[i].scale);
+    list.push_back(bone);
+  }
+  doc["bones"] = list;
+  return doc.dump(2);
 }
 
 bool OkSkeleton::fromJson(const std::string &text, std::string *error) {
-  (void)text;
-  if (error != nullptr) {
-    *error = "not implemented";
+  nlohmann::json doc;
+  try {
+    doc = nlohmann::json::parse(text);
+  } catch (const nlohmann::json::exception &e) {
+    okSetError(error, std::string("Not JSON: ") + e.what());
+    return false;
   }
-  return false;
+  if (!doc.is_object() || !doc.contains("format") ||
+      !doc["format"].is_string() ||
+      doc["format"].get<std::string>() != SKELETON_FORMAT) {
+    okSetError(error, "Not an okinawa-skeleton document");
+    return false;
+  }
+  if (!doc.contains("version") || !doc["version"].is_number_integer() ||
+      doc["version"].get<int>() < 1 ||
+      doc["version"].get<int>() > FORMAT_VERSION) {
+    okSetError(error, "Unsupported okinawa-skeleton version");
+    return false;
+  }
+  if (!doc.contains("bones") || !doc["bones"].is_array() ||
+      doc["bones"].empty()) {
+    okSetError(error, "An okinawa-skeleton document needs a list of bones");
+    return false;
+  }
+  const nlohmann::json &list = doc["bones"];
+  OkSkeleton            parsed;
+  for (size_t i = 0; i < list.size(); i++) {
+    const nlohmann::json &bone  = list[i];
+    std::string           where = "bone " + std::to_string(i);
+    if (!bone.is_object() || !bone.contains("name") ||
+        !bone.at("name").is_string() ||
+        bone.at("name").get<std::string>().empty()) {
+      okSetError(error, where + ": 'name' must be a non-empty string");
+      return false;
+    }
+    std::string name = bone.at("name").get<std::string>();
+    where            = where + " ('" + name + "')";
+    int parent       = -1;
+    if (bone.contains("parent") && !bone.at("parent").is_null()) {
+      if (!bone.at("parent").is_string()) {
+        okSetError(error, where + ": 'parent' must be a bone name or null");
+        return false;
+      }
+      std::string parentName = bone.at("parent").get<std::string>();
+      parent                 = parsed.findBone(parentName);
+      if (parent < 0) {
+        okSetError(error, where + ": parent '" + parentName +
+                              "' is not an earlier bone");
+        return false;
+      }
+    }
+    glm::vec3 translation(0.0f);
+    if (!bone.contains("translation") ||
+        !okJsonVec3(bone.at("translation"), &translation)) {
+      okSetError(error, where + ": 'translation' must be three numbers");
+      return false;
+    }
+    glm::quat rotation = makeQuat(0.0f, 0.0f, 0.0f, 1.0f);
+    if (!bone.contains("rotation") ||
+        !okJsonQuat(bone.at("rotation"), &rotation)) {
+      okSetError(error, where + ": 'rotation' must be four numbers x, y, z, w "
+                                "of non-zero length");
+      return false;
+    }
+    glm::vec3 scale(1.0f);
+    if (bone.contains("scale") && !okJsonVec3(bone.at("scale"), &scale)) {
+      okSetError(error, where + ": 'scale' must be three numbers");
+      return false;
+    }
+    if (parsed.addBone(name, parent, translation, rotation, scale) < 0) {
+      okSetError(error, where + ": the name is used twice");
+      return false;
+    }
+  }
+  bones = parsed.bones;
+  return true;
 }
 
 bool OkSkeleton::save(const std::string &path, std::string *error) const {
-  (void)path;
-  (void)error;
-  return false;
+  return okWriteTextFile(path, toJson(), error);
 }
 
 bool OkSkeleton::load(const std::string &path, std::string *error) {
-  (void)path;
-  (void)error;
-  return false;
+  std::string text;
+  if (!okReadTextFile(path, &text, error)) {
+    return false;
+  }
+  std::string problem;
+  if (!fromJson(text, &problem)) {
+    okSetError(error, path + ": " + problem);
+    return false;
+  }
+  return true;
 }
