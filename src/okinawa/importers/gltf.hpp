@@ -18,8 +18,11 @@
  * matrices describe, in the glTF scene's space: Y up, metres.
  *
  * What the file has and the engine does not draw -- animations, cameras,
- * lights, morph targets, PBR inputs other than base colour, extensions --
- * is listed in `unsupported` instead of being dropped without a word.
+ * lights, morph targets, PBR inputs other than base colour, double
+ * sides, samplers, extensions -- is listed in `unsupported` instead of
+ * being dropped without a word. A file that REQUIRES an extension the
+ * engine does not read (meshopt or Draco compression, Basis textures) is
+ * refused: its data cannot be read without it.
  *
  * Touches GL (buffers, textures): call it on the loop thread.
  */

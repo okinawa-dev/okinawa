@@ -135,6 +135,15 @@ namespace {
     return std::string(text);
   }
 
+  /**
+   * @brief Whether the importer reads what a glTF extension adds; a file
+   *        that requires any other is refused. Quantized attributes are
+   *        read like any other: cgltf unpacks them.
+   */
+  bool isHandledExtension(const std::string &extension) {
+    return extension == "KHR_mesh_quantization";
+  }
+
   /** @brief One bone's share of a vertex, before the four are chosen. */
   struct Influence {
     int   bone;
@@ -240,10 +249,131 @@ namespace {
     }
   }
 
-  // Task 13 lists what the file holds and the engine ignores.
-  void GltfBuilder::noteFileFeatures() {}
+  /**
+   * @brief The file-wide things an item has no place for.
+   *
+   * Extensions the file requires were refused before (importFile); the
+   * ones it only uses are listed, whatever part of them was read.
+   */
+  void GltfBuilder::noteFileFeatures() {
+    if (data->animations_count > 0) {
+      note(std::to_string(data->animations_count) +
+           " animation(s) ignored: animation import is not supported");
+    }
+    if (data->cameras_count > 0) {
+      note(std::to_string(data->cameras_count) + " camera(s) ignored");
+    }
+    if (data->lights_count > 0) {
+      note(std::to_string(data->lights_count) + " light(s) ignored");
+    }
+    if (data->scenes_count > 1) {
+      note("only the default scene is imported (the file has " +
+           std::to_string(data->scenes_count) + ")");
+    }
+    for (size_t i = 0; i < data->extensions_used_count; i++) {
+      std::string extension = data->extensions_used[i];
+      if (!isHandledExtension(extension)) {
+        note("extension '" + extension + "' ignored");
+      }
+    }
+    // The engine samples every texture with linear filtering, mipmaps
+    // and repeat; a sampler that asks for anything else is not obeyed.
+    int differentSamplers = 0;
+    for (size_t i = 0; i < data->textures_count; i++) {
+      const cgltf_sampler *sampler = data->textures[i].sampler;
+      if (sampler == nullptr) {
+        continue;
+      }
+      bool magnifies = sampler->mag_filter == cgltf_filter_type_undefined ||
+                       sampler->mag_filter == cgltf_filter_type_linear;
+      bool minifies =
+          sampler->min_filter == cgltf_filter_type_undefined ||
+          sampler->min_filter == cgltf_filter_type_linear_mipmap_linear;
+      bool repeats = sampler->wrap_s == cgltf_wrap_mode_repeat &&
+                     sampler->wrap_t == cgltf_wrap_mode_repeat;
+      if (!magnifies || !minifies || !repeats) {
+        differentSamplers++;
+      }
+    }
+    if (differentSamplers > 0) {
+      note("sampler settings (filters, wrapping) ignored on " +
+           std::to_string(differentSamplers) +
+           " texture(s): drawn linear, mipmapped and repeating");
+    }
+  }
 
-  void GltfBuilder::noteMaterialFeatures() {}
+  /**
+   * @brief The material inputs beyond base colour, one line per kind
+   *        with how many materials use it.
+   */
+  void GltfBuilder::noteMaterialFeatures() {
+    std::map<std::string, int> uses;
+    int                        doubleSided = 0;
+    for (size_t i = 0; i < data->materials_count; i++) {
+      const cgltf_material &m = data->materials[i];
+      if (m.double_sided) {
+        doubleSided++;
+      }
+      if (m.has_pbr_metallic_roughness) {
+        const cgltf_pbr_metallic_roughness &pbr = m.pbr_metallic_roughness;
+        if (pbr.metallic_factor != 1.0f || pbr.roughness_factor != 1.0f ||
+            pbr.metallic_roughness_texture.texture != nullptr) {
+          uses["metallic and roughness"]++;
+        }
+      }
+      if (m.normal_texture.texture != nullptr) {
+        uses["normal textures"]++;
+      }
+      if (m.occlusion_texture.texture != nullptr) {
+        uses["occlusion textures"]++;
+      }
+      if (m.emissive_texture.texture != nullptr ||
+          m.emissive_factor[0] > 0.0f || m.emissive_factor[1] > 0.0f ||
+          m.emissive_factor[2] > 0.0f || m.has_emissive_strength) {
+        uses["emission"]++;
+      }
+      if (m.has_pbr_specular_glossiness) {
+        uses["specular-glossiness"]++;
+      }
+      if (m.has_clearcoat) {
+        uses["clearcoat"]++;
+      }
+      if (m.has_transmission || m.has_diffuse_transmission) {
+        uses["transmission"]++;
+      }
+      if (m.has_volume) {
+        uses["volume"]++;
+      }
+      if (m.has_sheen) {
+        uses["sheen"]++;
+      }
+      if (m.has_specular || m.has_ior) {
+        uses["specular and index of refraction"]++;
+      }
+      if (m.has_iridescence) {
+        uses["iridescence"]++;
+      }
+      if (m.has_anisotropy) {
+        uses["anisotropy"]++;
+      }
+      if (m.has_dispersion) {
+        uses["dispersion"]++;
+      }
+      if (m.unlit) {
+        uses["unlit shading"]++;
+      }
+    }
+    for (std::map<std::string, int>::const_iterator it = uses.begin();
+         it != uses.end(); ++it) {
+      note(it->first + " ignored on " + std::to_string(it->second) +
+           " material(s)");
+    }
+    if (doubleSided > 0) {
+      note("double-sided ignored on " + std::to_string(doubleSided) +
+           " material(s): the world pass culls back faces (previews and the "
+           "pixel pass draw both sides)");
+    }
+  }
 
   void GltfBuilder::collectBelow(const cgltf_node                *node,
                                  std::vector<const cgltf_node *> *nodes) {
@@ -670,12 +800,13 @@ namespace {
   }
 
   // Base colour and alpha mode only. `doubleSided` and the texture's
-  // sampler (filters, wrapping) are ignored on purpose. The world pass
-  // culls back faces (every mesh is single-sided there), but previews
-  // and the pixel pass cull nothing, which is where imported models are
-  // drawn; and the pixel pass samples the base mip level with the
-  // texture's own filter, so a sampler in the file would change nothing
-  // a sprite shows.
+  // sampler (filters, wrapping) are not obeyed, and listed when the file
+  // asks for them (noteMaterialFeatures, noteFileFeatures). The world
+  // pass culls back faces (every mesh is single-sided there), but
+  // previews and the pixel pass cull nothing, which is where imported
+  // models are drawn; and the pixel pass samples the base mip level with
+  // the texture's own filter, so a sampler in the file would change
+  // nothing a sprite shows.
   OkMaterial GltfBuilder::materialFor(const cgltf_material *source) {
     OkMaterial material;
     if (source == nullptr) {
@@ -711,7 +842,8 @@ namespace {
     bool isStrip = primitive->type == cgltf_primitive_type_triangle_strip;
     bool isFan   = primitive->type == cgltf_primitive_type_triangle_fan;
     if (!isList && !isStrip && !isFan) {
-      note(where + ": points and lines are not drawn, skipped");
+      note(where + ": points and lines are not drawn (only triangle lists, "
+                   "strips and fans are), skipped");
       return;
     }
     if (primitive->has_draco_mesh_compression) {
@@ -1153,6 +1285,19 @@ bool OkGltfImporter::importFile(const std::string &path, Result *out) {
     out->error = "Cannot read '" + path + "': " + resultText(parsed);
     OkLogger::error("Gltf", out->error);
     return false;
+  }
+  // A required extension changes what the data means (compressed
+  // buffers, other image formats): read without it, the file would come
+  // in wrong, or empty, with no word as to why.
+  for (size_t i = 0; i < data->extensions_required_count; i++) {
+    std::string extension = data->extensions_required[i];
+    if (!isHandledExtension(extension)) {
+      out->error = "'" + path + "' requires the glTF extension '" + extension +
+                   "', which the engine does not support";
+      OkLogger::error("Gltf", out->error);
+      cgltf_free(data);
+      return false;
+    }
   }
   cgltf_result loaded = cgltf_load_buffers(&options, data, path.c_str());
   if (loaded != cgltf_result_success) {
