@@ -22,7 +22,8 @@ namespace {
 
   const int SIDE = 32;
 
-  bool inPalette(const OkPalette &palette, const unsigned char *pixel) {
+  // Which palette colour a pixel is, or -1 for none.
+  int paletteIndex(const OkPalette &palette, const unsigned char *pixel) {
     for (int i = 0; i < palette.getSize(); i++) {
       const std::array<float, 3> &c    = palette.getColor(i);
       bool                        same = true;
@@ -34,6 +35,24 @@ namespace {
         }
       }
       if (same) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  // Covered, with an empty pixel (or the image's edge) beside it.
+  bool onBorder(const std::vector<unsigned char> &rgba, int x, int y) {
+    const std::array<std::array<int, 2>, 4> around = {
+        {{{1, 0}}, {{-1, 0}}, {{0, 1}}, {{0, -1}}}};
+    for (size_t n = 0; n < around.size(); n++) {
+      int nx = x + around[n][0];
+      int ny = y + around[n][1];
+      if (nx < 0 || ny < 0 || nx >= SIDE || ny >= SIDE) {
+        return true;
+      }
+      if (rgba[(static_cast<size_t>(ny) * SIDE + static_cast<size_t>(nx)) * 4 +
+               3] == 0) {
         return true;
       }
     }
@@ -76,16 +95,37 @@ TEST_CASE("A posed glTF model comes out as a sprite in palette colours",
   std::vector<unsigned char> rgba;
   REQUIRE(target.readPixels(rgba));
 
-  int opaque = 0;
-  for (size_t p = 0; p < rgba.size(); p += 4) {
-    // Covered or not: an antialiased edge would leave alphas between.
-    REQUIRE((rgba[p + 3] == 0 || rgba[p + 3] == 255));
-    if (rgba[p + 3] == 255) {
+  int               opaque        = 0;
+  int               darkest       = settings.palette.darkest();
+  bool              darkestBorder = false;
+  std::vector<bool> used(static_cast<size_t>(settings.palette.getSize()),
+                         false);
+  for (int y = 0; y < SIDE; y++) {
+    for (int x = 0; x < SIDE; x++) {
+      size_t p = (static_cast<size_t>(y) * SIDE + static_cast<size_t>(x)) * 4;
+      // Covered or not: an antialiased edge would leave alphas between.
+      REQUIRE((rgba[p + 3] == 0 || rgba[p + 3] == 255));
+      if (rgba[p + 3] != 255) {
+        continue;
+      }
       opaque++;
-      REQUIRE(inPalette(settings.palette, &rgba[p]));
+      int index = paletteIndex(settings.palette, &rgba[p]);
+      REQUIRE(index >= 0);
+      used[static_cast<size_t>(index)] = true;
+      if (index == darkest && onBorder(rgba, x, y)) {
+        darkestBorder = true;
+      }
     }
   }
   REQUIRE(opaque > 0);
+  // Shaded, not a flat stamp: at least two colours of the palette.
+  int distinct = 0;
+  for (size_t i = 0; i < used.size(); i++) {
+    distinct += used[i] ? 1 : 0;
+  }
+  REQUIRE(distinct >= 2);
+  // The outline, inside the silhouette, in the darkest palette colour.
+  REQUIRE(darkestBorder);
   // The body bent with the spine to about (-0.5, 1.0): column 8, row 15
   // from the top. Where it stood at rest, (0, 1.5), there is nothing.
   REQUIRE(rgba[(static_cast<size_t>(15) * SIDE + 8) * 4 + 3] == 255);

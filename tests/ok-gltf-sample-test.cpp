@@ -25,6 +25,11 @@
 //   OKINAWA_GLTF_KAYKIT_RIG=/path/Rig_Medium_General.glb \
 //   OKINAWA_GLTF_KAYKIT_PROP=/path/sword_1handed.gltf \
 //   xmake run okinawa_test "[.gltf-sample]"
+//
+// The cases are hidden and each one SKIPs when its variable is unset.
+// With none of them set every case is skipped, and Catch2 then exits
+// with code 4 ("all tests were skipped"): that is not a failure of the
+// importer, it is the files not having been given.
 
 namespace {
 

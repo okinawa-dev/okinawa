@@ -13,6 +13,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -331,6 +332,25 @@ TEST_CASE("A key light with no direction falls back to the default",
   zero.keyDirection                = {0.0f, 0.0f, 0.0f};
   std::array<int, 4> want          = at(draw(pass, fallback, objects), 4, 4);
   std::array<int, 4> got           = at(draw(pass, zero, objects), 4, 4);
+  REQUIRE(got == want);
+  REQUIRE(got[3] == 255);
+  delete grey;
+}
+
+TEST_CASE("A key light that is not a number falls back like one of none",
+          "[pixel-pass]") {
+  TestGLFWContext         context;
+  OkPixelPass             pass;
+  OkItem                 *grey = quad("grey", 2.0f, -1.0f, 0.8f, 0.8f, 0.8f);
+  std::vector<OkObject *> objects(1, grey);
+  OkPixelPass::Settings   fallback = flat();
+  OkPixelPass::Settings   broken   = flat();
+  float                   nan      = std::numeric_limits<float>::quiet_NaN();
+  // A NaN compares false with everything: "shorter than nothing" did not
+  // catch it, and the light was a NaN.
+  broken.keyDirection     = {nan, 0.0f, -1.0f};
+  std::array<int, 4> want = at(draw(pass, fallback, objects), 4, 4);
+  std::array<int, 4> got  = at(draw(pass, broken, objects), 4, 4);
   REQUIRE(got == want);
   REQUIRE(got[3] == 255);
   delete grey;

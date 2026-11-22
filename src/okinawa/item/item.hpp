@@ -449,6 +449,10 @@ public:
    * off and depth writes on, like any other (a cutout still cuts): a
    * pass that writes more than a colour -- the pixel pass's normals and
    * ids -- must not have them mixed with what was there.
+   *
+   * In the pixel pass a pixel is covered or it is not, at half alpha: a
+   * blended material whose opacity (times its texture's alpha) is below
+   * 0.5 is not drawn there at all, a glass pane or a ghost included.
    */
   static void setOpaquePass(bool on);
   static bool inOpaquePass();

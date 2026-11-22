@@ -97,6 +97,7 @@ OkPixelPass::OkPixelPass() {
   resolveProgram = 0;
   quadVao        = 0;
   nearestSampler = 0;
+  whiteTex       = 0;
   framebuffer    = 0;
   albedoTex      = 0;
   normalIdTex    = 0;
@@ -119,6 +120,9 @@ OkPixelPass::~OkPixelPass() {
   }
   if (nearestSampler != 0) {
     glDeleteSamplers(1, &nearestSampler);
+  }
+  if (whiteTex != 0) {
+    glDeleteTextures(1, &whiteTex);
   }
 }
 
@@ -155,6 +159,18 @@ bool OkPixelPass::ensurePrograms() {
     glSamplerParameteri(nearestSampler, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glSamplerParameteri(nearestSampler, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glSamplerParameteri(nearestSampler, GL_TEXTURE_WRAP_T, GL_REPEAT);
+  }
+  if (whiteTex == 0) {
+    // Texture 0 is no texture at all: sampled, the driver says it is
+    // "unloadable" and reads zero. White is what an untextured material
+    // multiplies by, so it changes nothing it is read for.
+    GLint previous = 0;
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
+    whiteTex = makeTexture(GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, 1, 1);
+    std::array<unsigned char, 4> white = {255, 255, 255, 255};
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE,
+                    white.data());
+    glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previous));
   }
   if (surfaceProgram == 0 || resolveProgram == 0) {
     OkLogger::error("PixelPass", "The pixel pass shaders did not build");
@@ -318,6 +334,8 @@ bool OkPixelPass::render(OkRenderTarget &target, const float *viewMatrix,
   setFloat(surfaceProgram, "lightingOn", 0.0f);
   setInt(surfaceProgram, "texture0", 0);
   glBindSampler(0, nearestSampler);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, whiteTex);
   GLint idLoc = glGetUniformLocation(surfaceProgram, "pixelObjectId");
   int   limit = MAX_OBJECTS;
   for (size_t i = 0; i < count; i++) {
@@ -352,7 +370,10 @@ bool OkPixelPass::render(OkRenderTarget &target, const float *viewMatrix,
   setInt(resolveProgram, "depthTex", 2);
   // A light that travels nowhere would light by a NaN: the default one.
   std::array<float, 3> key = settings.keyDirection;
-  if (key[0] * key[0] + key[1] * key[1] + key[2] * key[2] < NO_DIRECTION) {
+  // Written as "not at least" so that a NaN, which compares false with
+  // everything, falls back too.
+  float keyLength2 = key[0] * key[0] + key[1] * key[1] + key[2] * key[2];
+  if (!(keyLength2 >= NO_DIRECTION)) {
     key = Settings().keyDirection;
   }
   setVec3(resolveProgram, "keyDirection", key);

@@ -99,6 +99,9 @@ private:
   GLuint resolveProgram;
   GLuint quadVao;
   GLuint nearestSampler;
+  // On unit 0 while the surfaces are drawn: a material with no texture
+  // does not bind one, and the program's sampler would read texture 0.
+  GLuint whiteTex;
   GLuint framebuffer;
   GLuint albedoTex;
   GLuint normalIdTex;
