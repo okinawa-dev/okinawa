@@ -27,15 +27,18 @@ public:
   struct Primitive {
     /// x, y, z per vertex.
     std::vector<float> positions;
-    /// x, y, z per vertex, unit length; empty writes none.
+    /// x, y, z per vertex, finite and not zero (written unit length);
+    /// empty writes none.
     std::vector<float> normals;
     /// Three per triangle, counted from this primitive's first vertex.
     std::vector<unsigned int> indices;
     /// Four bone indices and four weights per vertex; both empty for a
-    /// model without a skeleton.
+    /// model without a skeleton. Weights are finite, not negative and not
+    /// all 0; each vertex's are written normalised to add up to 1.
     std::vector<float> joints;
     std::vector<float> weights;
-    /// sRGB red, green, blue and an alpha (coverage), 0..1.
+    /// sRGB red, green, blue and an alpha (coverage), 0..1; an alpha
+    /// below 1 is written with alphaMode BLEND.
     std::array<float, 4> baseColor;
     std::string          materialName;
 
@@ -54,7 +57,11 @@ public:
 
   OkGltfExporter() = delete;
 
-  /** @brief The model as .glb bytes; false with `error` naming the fault. */
+  /**
+   * @brief The model as .glb bytes; false with `error` naming the fault
+   *        (the primitive and vertex, for a value that is not finite, a
+   *        normal with no length or weights that are negative or all 0).
+   */
   static bool toGlb(const Model &model, std::vector<unsigned char> *bytes,
                     std::string *error);
   /** @brief toGlb written to `path`. */

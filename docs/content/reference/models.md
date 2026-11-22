@@ -195,7 +195,18 @@ rest pose unless `inverseBind` says otherwise. Colours are given in sRGB
 and written linear, as glTF wants them; `OkGltfImporter` reads them back
 within 1/255. Materials are written non-metallic and fully rough (a plain
 diffuse colour, as other tools should show it), which the importer reads as
-the plain colour it is, with nothing listed under `unsupported`.
+the plain colour it is, with nothing listed under `unsupported`. A base
+colour whose alpha is below 1 is written with `alphaMode` `BLEND`, so it
+imports blended.
+
+What is written is checked first, and `error` names the primitive and
+vertex at fault: positions, normals and weights must be finite, normals
+must have a length (they are written unit length), weights must not be
+negative and must not all be 0 (each vertex's are written normalised to
+add up to 1), and every inverse bind matrix must be finite. Bones need no
+check, since `OkSkeleton::addBone` refuses what is not finite and keeps
+rotations unit length. The skin names its `skeleton` root only when the
+skeleton has exactly one root bone.
 
 ```cpp
 OkGltfExporter::Model model;

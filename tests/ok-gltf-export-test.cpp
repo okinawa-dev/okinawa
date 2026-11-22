@@ -6,8 +6,11 @@
 #include "test-opengl.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <glm/gtc/matrix_transform.hpp>
+#include <nlohmann/json.hpp>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -54,6 +57,29 @@ namespace {
                                 ("ok-gltf-export-" + std::to_string(getpid()));
     std::filesystem::create_directories(dir);
     return (dir / name).string();
+  }
+
+  // The JSON chunk of .glb bytes.
+  nlohmann::json glbJson(const std::vector<unsigned char> &bytes) {
+    uint32_t length = 0;
+    std::memcpy(&length, bytes.data() + 12, 4);
+    std::string text(bytes.begin() + 20, bytes.begin() + 20 + length);
+    return nlohmann::json::parse(text);
+  }
+
+  // An accessor's floats, read from the BIN chunk.
+  std::vector<float> glbFloats(const std::vector<unsigned char> &bytes,
+                               const nlohmann::json &doc, int accessor) {
+    uint32_t jsonLength = 0;
+    std::memcpy(&jsonLength, bytes.data() + 12, 4);
+    size_t                bin = 20 + jsonLength + 8;
+    const nlohmann::json &a   = doc["accessors"][static_cast<size_t>(accessor)];
+    const nlohmann::json &v = doc["bufferViews"][a["bufferView"].get<size_t>()];
+    size_t width = a["type"] == "VEC4" ? 4 : a["type"] == "VEC3" ? 3 : 1;
+    std::vector<float> out(a["count"].get<size_t>() * width);
+    std::memcpy(out.data(), bytes.data() + bin + v["byteOffset"].get<size_t>(),
+                out.size() * sizeof(float));
+    return out;
   }
 
 }  // namespace
@@ -146,4 +172,118 @@ TEST_CASE("What cannot be written is refused, naming it", "[gltf-export]") {
   model = OkGltfExporter::Model();
   REQUIRE_FALSE(OkGltfExporter::toGlb(model, &bytes, &error));
   REQUIRE(error == "the model has no primitives");
+}
+
+TEST_CASE("The written file is well formed", "[gltf-export]") {
+  OkGltfExporter::Model model = twoBones();
+  // Weights that do not add up to one are written normalised.
+  model.primitives[0].weights = {2, 2, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0};
+  model.primitives[0].joints  = {0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  std::vector<unsigned char> bytes;
+  std::string                error;
+  REQUIRE(OkGltfExporter::toGlb(model, &bytes, &error));
+  nlohmann::json doc = glbJson(bytes);
+  for (size_t i = 0; i < doc["bufferViews"].size(); i++) {
+    REQUIRE(doc["bufferViews"][i]["byteOffset"].get<size_t>() % 4 == 0);
+  }
+  const nlohmann::json &high = doc["meshes"][0]["primitives"][1];
+  const nlohmann::json &position =
+      doc["accessors"][high["attributes"]["POSITION"].get<size_t>()];
+  REQUIRE(position["min"] == nlohmann::json::array({0.0f, 1.0f, 0.0f}));
+  REQUIRE(position["max"] == nlohmann::json::array({0.1f, 1.1f, 0.0f}));
+  REQUIRE(doc["skins"][0]["skeleton"] == 0);  // one root: Base
+  const nlohmann::json &low = doc["meshes"][0]["primitives"][0];
+  std::vector<float>    weights =
+      glbFloats(bytes, doc, low["attributes"]["WEIGHTS_0"].get<int>());
+  REQUIRE(weights.size() == 12);
+  for (size_t v = 0; v < 3; v++) {
+    REQUIRE_THAT(weights[v * 4] + weights[v * 4 + 1] + weights[v * 4 + 2] +
+                     weights[v * 4 + 3],
+                 WithinAbs(1.0, 1e-6));
+  }
+  REQUIRE_THAT(weights[0], WithinAbs(0.5, 1e-6));
+  // Opaque colours say nothing of alpha; the material is a plain colour.
+  REQUIRE_FALSE(doc["materials"][0].contains("alphaMode"));
+  REQUIRE(doc["materials"][0]["pbrMetallicRoughness"]["metallicFactor"] == 0.0);
+}
+
+TEST_CASE("A skeleton with two roots names no skin root", "[gltf-export]") {
+  TestGLFWContext       gl;
+  OkGltfExporter::Model model = twoBones();
+  model.skeleton.addBone("Loose", -1, glm::vec3(1, 0, 0),
+                         glm::quat(1, 0, 0, 0));
+  std::vector<unsigned char> bytes;
+  std::string                error;
+  REQUIRE(OkGltfExporter::toGlb(model, &bytes, &error));
+  nlohmann::json doc = glbJson(bytes);
+  REQUIRE_FALSE(doc["skins"][0].contains("skeleton"));
+  REQUIRE(doc["skins"][0]["joints"].size() == 3);
+  std::string path = tempFile("roots.glb");
+  REQUIRE(OkGltfExporter::writeGlb(model, path, &error));
+  OkGltfImporter::Result result;
+  REQUIRE(OkGltfImporter::importFile(path, &result));
+  OkSkinnedItem *item = dynamic_cast<OkSkinnedItem *>(result.item);
+  REQUIRE(item != nullptr);
+  REQUIRE(item->getSkeleton().getBoneCount() == 3);
+  delete item;
+  removeTemp(path);
+}
+
+TEST_CASE("Exported materials import as a plain colour; see-through ones "
+          "blend",
+          "[gltf-export]") {
+  TestGLFWContext       gl;
+  OkGltfExporter::Model model      = twoBones();
+  model.primitives[1].baseColor[3] = 0.5f;
+  // A normal that is not unit length is written unit length.
+  model.primitives[1].normals = {0, 0, 2, 0, 0, 2, 0, 0, 2};
+  std::string path            = tempFile("blend.glb");
+  std::string error;
+  REQUIRE(OkGltfExporter::writeGlb(model, path, &error));
+  OkGltfImporter::Result result;
+  REQUIRE(OkGltfImporter::importFile(path, &result));
+  REQUIRE(result.unsupported.empty());
+  REQUIRE(result.item->getRangeMaterial(0)->blend != OK_BLEND_ALPHA);
+  REQUIRE(result.item->getRangeMaterial(1)->blend == OK_BLEND_ALPHA);
+  REQUIRE_THAT(result.item->getRangeMaterial(1)->tint[3], WithinAbs(0.5, 1e-6));
+  const float *v = result.item->getVertexData();
+  REQUIRE_THAT(v[3 * OkItem::VERTEX_STRIDE + 7], WithinAbs(1.0, 1e-6));
+  delete result.item;
+  removeTemp(path);
+}
+
+TEST_CASE("Values that are not numbers, or weights that are none, are "
+          "refused",
+          "[gltf-export]") {
+  std::vector<unsigned char> bytes;
+  std::string                error;
+  OkGltfExporter::Model      model = twoBones();
+  model.primitives[0].weights[4]   = 0.0f;  // vertex 1 weighs nothing
+  REQUIRE_FALSE(OkGltfExporter::toGlb(model, &bytes, &error));
+  REQUIRE(error == "primitive 0: vertex 1: weights sum to 0");
+  model                          = twoBones();
+  model.primitives[1].weights[9] = -0.5f;
+  REQUIRE_FALSE(OkGltfExporter::toGlb(model, &bytes, &error));
+  REQUIRE(error ==
+          "primitive 1: vertex 2: weights must be finite and not negative");
+  model                            = twoBones();
+  model.primitives[0].positions[4] = std::nanf("");
+  REQUIRE_FALSE(OkGltfExporter::toGlb(model, &bytes, &error));
+  REQUIRE(error == "primitive 0: vertex 1: position is not finite");
+  model                          = twoBones();
+  model.primitives[0].normals[0] = 0.0f;
+  model.primitives[0].normals[2] = 0.0f;
+  REQUIRE_FALSE(OkGltfExporter::toGlb(model, &bytes, &error));
+  REQUIRE(error == "primitive 0: vertex 0: normal is not finite or has no "
+                   "length");
+  // A bone cannot be wrong: OkSkeleton::addBone refuses what is not
+  // finite and keeps rotations unit length.
+  model = twoBones();
+  REQUIRE(model.skeleton.addBone("Bad", 1, glm::vec3(INFINITY, 0, 0),
+                                 glm::quat(1, 0, 0, 0)) == -1);
+  model                     = twoBones();
+  model.inverseBind         = {glm::mat4(1.0f), glm::mat4(1.0f)};
+  model.inverseBind[1][3].x = NAN;
+  REQUIRE_FALSE(OkGltfExporter::toGlb(model, &bytes, &error));
+  REQUIRE(error == "inverse bind matrix 1 is not finite");
 }

@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <glm/geometric.hpp>
 #include <nlohmann/json.hpp>
 
 using nlohmann::json;
@@ -69,6 +70,21 @@ namespace {
     return false;
   }
 
+  bool finite(float value) {
+    return std::isfinite(value);
+  }
+
+  bool finiteMatrix(const glm::mat4 &m) {
+    for (int c = 0; c < 4; c++) {
+      for (int r = 0; r < 4; r++) {
+        if (!finite(m[c][r])) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
   void put32(std::vector<unsigned char> *out, uint32_t value) {
     for (int i = 0; i < 4; i++) {
       out->push_back(static_cast<unsigned char>((value >> (8 * i)) & 0xff));
@@ -88,6 +104,14 @@ bool OkGltfExporter::toGlb(const Model                &model,
   if (skinned && !model.inverseBind.empty() &&
       static_cast<int>(model.inverseBind.size()) != bones) {
     return fail(error, "inverseBind needs one matrix per bone");
+  }
+  // Bones need no check: OkSkeleton::addBone refuses a transform that is
+  // not finite and keeps every rotation unit length.
+  for (size_t b = 0; b < model.inverseBind.size(); b++) {
+    if (!finiteMatrix(model.inverseBind[b])) {
+      return fail(error, "inverse bind matrix " + std::to_string(b) +
+                             " is not finite");
+    }
   }
   for (size_t p = 0; p < model.primitives.size(); p++) {
     const Primitive &prim  = model.primitives[p];
@@ -116,6 +140,36 @@ bool OkGltfExporter::toGlb(const Model                &model,
     }
     if (!skinned && (!prim.joints.empty() || !prim.weights.empty())) {
       return fail(error, where + "joints and weights need a skeleton");
+    }
+    for (size_t v = 0; v < count; v++) {
+      std::string vertex = where + "vertex " + std::to_string(v) + ": ";
+      if (!finite(prim.positions[v * 3]) ||
+          !finite(prim.positions[v * 3 + 1]) ||
+          !finite(prim.positions[v * 3 + 2])) {
+        return fail(error, vertex + "position is not finite");
+      }
+      if (!prim.normals.empty()) {
+        glm::vec3 n(prim.normals[v * 3], prim.normals[v * 3 + 1],
+                    prim.normals[v * 3 + 2]);
+        if (!finite(n.x) || !finite(n.y) || !finite(n.z) ||
+            glm::length(n) == 0.0f) {
+          return fail(error, vertex + "normal is not finite or has no length");
+        }
+      }
+      if (skinned) {
+        float sum = 0.0f;
+        for (size_t k = 0; k < 4; k++) {
+          float w = prim.weights[v * 4 + k];
+          if (!finite(w) || w < 0.0f) {
+            return fail(error,
+                        vertex + "weights must be finite and not negative");
+          }
+          sum += w;
+        }
+        if (!(sum > 0.0f)) {
+          return fail(error, vertex + "weights sum to 0");
+        }
+      }
     }
     for (size_t i = 0; i < prim.joints.size(); i++) {
       float j = prim.joints[i];
@@ -175,10 +229,19 @@ bool OkGltfExporter::toGlb(const Model                &model,
     w.doc["accessors"][static_cast<size_t>(position)]["max"] = high;
     attributes["POSITION"]                                   = position;
     if (!prim.normals.empty()) {
-      attributes["NORMAL"] =
-          w.accessor(w.view(prim.normals.data(),
-                            prim.normals.size() * sizeof(float), ARRAY_BUFFER),
-                     FLOAT, count, "VEC3");
+      // Unit length, as glTF wants them.
+      std::vector<float> normals(prim.normals.size());
+      for (size_t v = 0; v < count; v++) {
+        glm::vec3 n        = glm::normalize(glm::vec3(prim.normals[v * 3],
+                                                      prim.normals[v * 3 + 1],
+                                                      prim.normals[v * 3 + 2]));
+        normals[v * 3]     = n.x;
+        normals[v * 3 + 1] = n.y;
+        normals[v * 3 + 2] = n.z;
+      }
+      attributes["NORMAL"] = w.accessor(
+          w.view(normals.data(), normals.size() * sizeof(float), ARRAY_BUFFER),
+          FLOAT, count, "VEC3");
     }
     if (skinned) {
       std::vector<uint16_t> joints(prim.joints.size());
@@ -188,10 +251,18 @@ bool OkGltfExporter::toGlb(const Model                &model,
       attributes["JOINTS_0"] = w.accessor(
           w.view(joints.data(), joints.size() * sizeof(uint16_t), ARRAY_BUFFER),
           UNSIGNED_SHORT, count, "VEC4");
-      attributes["WEIGHTS_0"] =
-          w.accessor(w.view(prim.weights.data(),
-                            prim.weights.size() * sizeof(float), ARRAY_BUFFER),
-                     FLOAT, count, "VEC4");
+      // Each vertex's weights add up to one, as glTF wants them.
+      std::vector<float> weights(prim.weights);
+      for (size_t v = 0; v < count; v++) {
+        float sum = weights[v * 4] + weights[v * 4 + 1] + weights[v * 4 + 2] +
+                    weights[v * 4 + 3];
+        for (size_t k = 0; k < 4; k++) {
+          weights[v * 4 + k] /= sum;
+        }
+      }
+      attributes["WEIGHTS_0"] = w.accessor(
+          w.view(weights.data(), weights.size() * sizeof(float), ARRAY_BUFFER),
+          FLOAT, count, "VEC4");
     }
     int  indices = w.accessor(w.view(prim.indices.data(),
                                      prim.indices.size() * sizeof(unsigned int),
@@ -204,6 +275,10 @@ bool OkGltfExporter::toGlb(const Model                &model,
         srgbToLinear(prim.baseColor[2]), prim.baseColor[3]};
     material["pbrMetallicRoughness"]["metallicFactor"]  = 0.0;
     material["pbrMetallicRoughness"]["roughnessFactor"] = 1.0;
+    if (prim.baseColor[3] < 1.0f) {
+      // Alpha below one is coverage only when the material says it blends.
+      material["alphaMode"] = "BLEND";
+    }
     w.doc["materials"].push_back(material);
     json primitive;
     primitive["attributes"] = attributes;
@@ -229,6 +304,13 @@ bool OkGltfExporter::toGlb(const Model                &model,
         binds.push_back(glm::inverse(world[b]));
       }
     }
+    for (size_t b = 0; b < binds.size(); b++) {
+      if (!finiteMatrix(binds[b])) {
+        return fail(error, "inverse bind matrix " + std::to_string(b) +
+                               " is not finite (a bone's rest transform does "
+                               "not invert)");
+      }
+    }
     int matrices =
         w.accessor(w.view(binds.data(), binds.size() * sizeof(glm::mat4), 0),
                    FLOAT, binds.size(), "MAT4");
@@ -238,9 +320,13 @@ bool OkGltfExporter::toGlb(const Model                &model,
       skin["joints"].push_back(b);
     }
     skin["inverseBindMatrices"] = matrices;
-    skin["skeleton"]            = sceneNodes[0];
-    w.doc["skins"]              = json::array({skin});
-    body["skin"]                = 0;
+    // The skeleton's root, named only when there is one: with several,
+    // no single node is the common root glTF asks for.
+    if (sceneNodes.size() == 1) {
+      skin["skeleton"] = sceneNodes[0];
+    }
+    w.doc["skins"] = json::array({skin});
+    body["skin"]   = 0;
   }
   w.doc["nodes"].push_back(body);
   sceneNodes.push_back(static_cast<int>(w.doc["nodes"].size()) - 1);
