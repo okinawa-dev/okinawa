@@ -156,11 +156,16 @@ public:
   // on the wrong thread while the engine may be going away.
   //
   // A call not started within timeoutSeconds (at most an hour; NaN: no
-  // wait at all; negative: no limit, until it starts or the loop stops)
-  // is cancelled and never runs; the answer is then false,
+  // wait at all; negative: no limit, until it starts or the loop stops or
+  // is reset) is cancelled and never runs; the answer is then false,
   // as it is when the loop stops first or has stopped. A call that started
   // is waited for to the end, and what it throws is rethrown here, as it
   // would be inline.
+  //
+  // Never wait with no limit from a thread the loop thread blocks on
+  // (OkJobs::wait or a join on the loop thread, an exit callback there
+  // waiting for the job): the loop draws no frame while blocked, so the
+  // two wait for each other for ever. Same for waitFrames.
   static bool runOnLoop(const std::function<void()> &work,
                         double timeoutSeconds = LOOP_WAIT_SECONDS);
   // The engine loop calls this once a frame, before the swap, in every
@@ -199,7 +204,8 @@ public:
 
   static const double LOOP_WAIT_SECONDS;
   // A timeout for runOnLoop and waitFrames with no limit: the wait ends
-  // when the work starts (or the frames come) or the loop stops.
+  // when the work starts (or the frames come) or the loop stops or is
+  // reset. Never from a thread the loop thread blocks on (see runOnLoop).
   static const double LOOP_WAIT_UNBOUNDED;
 };
 

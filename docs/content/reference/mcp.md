@@ -486,23 +486,32 @@ static bool OkMcp::runOnLoop(const std::function<void()> &work,
 ```
 
 `runOnLoop` runs `work` on the loop thread and waits for it. Its
-guarantee is the one that keeps a timeout from leaving work behind:
-**a call not started within `timeoutSeconds` is cancelled and never
-runs**, and `runOnLoop` answers `false`; **a call that started is
-waited for to the end**, and what it throws is rethrown to the caller.
-So `false` always means the work did nothing, and it is safe to retry.
-A negative `timeoutSeconds` (`OkMcp::LOOP_WAIT_UNBOUNDED`, `-1`) waits
-with no limit: the call is cancelled only if the loop stops first, which
-suits a job that must not give up while the main thread is busy for a
-long time. `NaN` does not
-wait at all, and a positive wait stops at an hour.
-It also answers `false` once the loop has stopped, as the application
-shuts down. The loop is the engine's, not the server's:
+guarantee is the one that keeps a timeout from leaving work behind: **a
+call not started within `timeoutSeconds` is cancelled and never runs**,
+and `runOnLoop` answers `false`; **a call that started is waited for to
+the end**, and what it throws is rethrown to the caller. So `false`
+always means the work did nothing, and it is safe to retry. A negative
+`timeoutSeconds` (`OkMcp::LOOP_WAIT_UNBOUNDED`, `-1`) waits with no
+limit: the call is cancelled only if the loop stops or is reset first,
+which suits a job that must not give up while the main thread is busy
+for a long time. `NaN` does not wait at all, and a positive wait stops
+at an hour. It also answers `false` once the loop has stopped, as the
+application shuts down. The loop is the engine's, not the server's:
 `OkCore::initialize` activates it and every frame drains it, in every
 build and whether or not the MCP server runs, so a job's `runOnLoop`
 always waits for the main thread. Called on the loop thread itself it
 runs the work inline, and so does a call made before the engine has
 started at all -- only a test, with no loop to wait for.
+
+An unbounded wait must never come from a thread the loop thread itself
+blocks on: nothing but a frame, a stop or a reset ends it, and the loop
+thread draws no frame while it is blocked. A job that waits with no
+limit deadlocks against `OkJobs::wait` or a thread join on the loop
+thread, and against an exit callback there that waits for that job: the
+two wait for each other for as long as the loop thread's own wait lasts,
+for ever if that one has no limit either. The same holds for
+`waitFrames`. Bound the wait (the default) whenever the loop thread may
+be waiting for the caller.
 
 ```cpp
 OkMcpResult waitForExportTool(const OkMcpArgs &args) {   // REQUEST
