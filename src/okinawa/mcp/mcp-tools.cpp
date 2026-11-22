@@ -231,7 +231,8 @@ std::string OkMcpResult::toJsonText() const {
   return OkMcpAccess::result(*this).dump();
 }
 
-const double OkMcp::LOOP_WAIT_SECONDS = 5.0;
+const double OkMcp::LOOP_WAIT_SECONDS   = 5.0;
+const double OkMcp::LOOP_WAIT_UNBOUNDED = -1.0;
 
 // ---------------------------------------------------------------------------
 // Registry

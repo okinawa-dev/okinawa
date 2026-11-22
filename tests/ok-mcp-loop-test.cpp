@@ -309,7 +309,7 @@ TEST_CASE("A negative timeout waits for the loop however long it takes",
   std::atomic<bool> answered(false);
   bool              answer = false;
   std::thread       caller([&answer, &answered]() {
-    answer   = OkMcp::runOnLoop(countRun, -1.0);
+    answer   = OkMcp::runOnLoop(countRun, OkMcp::LOOP_WAIT_UNBOUNDED);
     answered = true;
   });
   bool              queued = waitQueued(1);
@@ -332,12 +332,14 @@ TEST_CASE("Stopping the loop ends a wait with a negative timeout",
   runs                    = 0;
   bool        callAnswer  = true;
   bool        frameAnswer = true;
-  std::thread caller(
-      [&callAnswer]() { callAnswer = OkMcp::runOnLoop(countRun, -1.0); });
-  std::thread waiter(
-      [&frameAnswer]() { frameAnswer = OkMcp::waitFrames(1, -1.0); });
-  bool queued  = waitQueued(1);
-  bool waiting = waitFrameWaiters(1);
+  std::thread caller([&callAnswer]() {
+    callAnswer = OkMcp::runOnLoop(countRun, OkMcp::LOOP_WAIT_UNBOUNDED);
+  });
+  std::thread waiter([&frameAnswer]() {
+    frameAnswer = OkMcp::waitFrames(1, OkMcp::LOOP_WAIT_UNBOUNDED);
+  });
+  bool        queued  = waitQueued(1);
+  bool        waiting = waitFrameWaiters(1);
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
   OkMcp::setLoopActive(false);
   caller.join();
@@ -354,7 +356,9 @@ TEST_CASE("A wait for frames with a negative timeout ends when they come",
           "[mcp-loop]") {
   OkMcp::setLoopActive(true);
   bool        answer = false;
-  std::thread waiter([&answer]() { answer = OkMcp::waitFrames(2, -1.0); });
+  std::thread waiter([&answer]() {
+    answer = OkMcp::waitFrames(2, OkMcp::LOOP_WAIT_UNBOUNDED);
+  });
   bool        waiting = waitFrameWaiters(1);
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
   OkMcp::drainLoop();

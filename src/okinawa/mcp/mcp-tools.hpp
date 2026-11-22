@@ -198,6 +198,9 @@ public:
   static void clear();
 
   static const double LOOP_WAIT_SECONDS;
+  // A timeout for runOnLoop and waitFrames with no limit: the wait ends
+  // when the work starts (or the frames come) or the loop stops.
+  static const double LOOP_WAIT_UNBOUNDED;
 };
 
 #endif  // OK_MCP_TOOLS_HPP
