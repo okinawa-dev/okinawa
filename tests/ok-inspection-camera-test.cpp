@@ -265,3 +265,37 @@ TEST_CASE("OkInspectionCamera reports its height as the view distance",
 
   delete camera;
 }
+
+TEST_CASE("OkInspectionCamera under a moved parent works in the world",
+          "[inspection]") {
+  // A rig that is somewhere and turned: the gestures are world moves,
+  // and must not be written back as if the world values were local.
+  OkCamera rig("rig", WIDTH, HEIGHT);
+  rig.setPosition(50.0f, 10.0f, -30.0f);
+  rig.setRotation(0.0f, 0.6f, 0.0f);
+  OkInspectionCamera *camera = overhead();
+  camera->attachTo(&rig);
+  camera->setGroundHeight(0.0f);
+  OkPoint before  = camera->getPosition();
+  OkPoint forward = camera->getRotation().getForwardVector();
+
+  SECTION("A zoom goes along the view") {
+    float step =
+        OkInspectionCamera::DEFAULT_ZOOM_PER_NOTCH * camera->gestureScale();
+    camera->zoomAlongView(1.0f);
+    OkPoint after = camera->getPosition();
+    REQUIRE_THAT(after.x(), WithinAbs(before.x() + forward.x() * step, 1e-3));
+    REQUIRE_THAT(after.y(), WithinAbs(before.y() + forward.y() * step, 1e-3));
+    REQUIRE_THAT(after.z(), WithinAbs(before.z() + forward.z() * step, 1e-3));
+  }
+
+  SECTION("The view distance is the world height") {
+    camera->setViewDistance(25.0f);
+    REQUIRE_THAT(camera->getPosition().y(), WithinAbs(25.0f, 1e-3));
+    REQUIRE_THAT(camera->getPosition().x(), WithinAbs(before.x(), 1e-3));
+    REQUIRE_THAT(camera->getPosition().z(), WithinAbs(before.z(), 1e-3));
+  }
+
+  camera->detachFromParent();
+  delete camera;
+}

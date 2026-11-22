@@ -31,8 +31,9 @@ void OkInspectionCamera::zoomAlongView(float notches) {
   OkPoint at      = getPosition();
   OkPoint forward = getRotation().getForwardVector();
   float   step    = notches * _zoomPerNotch * gestureScale();
-  setPosition(OkPoint(at.x() + forward.x() * step, at.y() + forward.y() * step,
-                      at.z() + forward.z() * step));
+  setWorldPosition(OkPoint(at.x() + forward.x() * step,
+                           at.y() + forward.y() * step,
+                           at.z() + forward.z() * step));
 }
 
 void OkInspectionCamera::zoomToward(const OkPoint &target, float notches) {
@@ -50,9 +51,9 @@ void OkInspectionCamera::zoomToward(const OkPoint &target, float notches) {
     step = std::min(step, reach - MIN_REACH);
   }
   OkPoint direction = away * (1.0f / reach);
-  setPosition(OkPoint(at.x() + direction.x() * step,
-                      at.y() + direction.y() * step,
-                      at.z() + direction.z() * step));
+  setWorldPosition(OkPoint(at.x() + direction.x() * step,
+                           at.y() + direction.y() * step,
+                           at.z() + direction.z() * step));
 }
 
 void OkInspectionCamera::panAcrossView(float dxPixels, float dyPixels) {
@@ -65,9 +66,9 @@ void OkInspectionCamera::panAcrossView(float dxPixels, float dyPixels) {
   float   dx    = -dxPixels * _panPerPixel * scale;
   float   dy    = dyPixels * _panPerPixel * scale;
   OkPoint at    = getPosition();
-  setPosition(OkPoint(at.x() + right.x() * dx + up.x() * dy,
-                      at.y() + right.y() * dx + up.y() * dy,
-                      at.z() + right.z() * dx + up.z() * dy));
+  setWorldPosition(OkPoint(at.x() + right.x() * dx + up.x() * dy,
+                           at.y() + right.y() * dx + up.y() * dy,
+                           at.z() + right.z() * dx + up.z() * dy));
 }
 
 bool OkInspectionCamera::orbitAbout(const OkPoint &pivot, float yawDeg,
@@ -124,7 +125,7 @@ bool OkInspectionCamera::orbitAbout(const OkPoint &pivot, float yawDeg,
     return false;
   }
 
-  setPosition(OkPoint(pivot.x() + nx, pivot.y() + ny, pivot.z() + nz));
+  setWorldPosition(OkPoint(pivot.x() + nx, pivot.y() + ny, pivot.z() + nz));
   look(yawDeg, pitchDeg);
   return true;
 }
@@ -135,5 +136,5 @@ float OkInspectionCamera::viewDistance() const {
 
 void OkInspectionCamera::setViewDistance(float d) {
   OkPoint at = getPosition();
-  setPosition(OkPoint(at.x(), _groundHeight + d, at.z()));
+  setWorldPosition(OkPoint(at.x(), _groundHeight + d, at.z()));
 }
