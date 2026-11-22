@@ -13,12 +13,13 @@ namespace {
 
   // Colours are handled as 0xRRGGBB while being cut.
   unsigned int pack(unsigned char r, unsigned char g, unsigned char b) {
-    return (static_cast<unsigned int>(r) << 16) |
-           (static_cast<unsigned int>(g) << 8) | static_cast<unsigned int>(b);
+    return (static_cast<unsigned int>(r) << 16u) |
+           (static_cast<unsigned int>(g) << 8u) | static_cast<unsigned int>(b);
   }
 
   int channelOf(unsigned int packed, int channel) {
-    return static_cast<int>((packed >> (16 - 8 * channel)) & 0xFFu);
+    unsigned int shift = static_cast<unsigned int>(16 - 8 * channel);
+    return static_cast<int>((packed >> shift) & 0xFFu);
   }
 
   // Orders by one channel, then by the whole colour, so a sort is total
@@ -230,8 +231,8 @@ OkPalette OkPalette::fromImage(const std::vector<unsigned char> &rgba,
   }
 
   for (size_t b = 0; b < boxes.size(); b++) {
-    unsigned long long sum[3] = {0, 0, 0};
-    size_t             n      = boxes[b].end - boxes[b].begin;
+    std::array<unsigned long long, 3> sum = {0, 0, 0};
+    size_t                            n   = boxes[b].end - boxes[b].begin;
     for (size_t i = boxes[b].begin; i < boxes[b].end; i++) {
       for (int c = 0; c < 3; c++) {
         sum[c] += static_cast<unsigned long long>(channelOf(pixels[i], c));

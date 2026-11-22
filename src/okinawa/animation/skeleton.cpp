@@ -240,8 +240,10 @@ bool OkSkeleton::fromJson(const std::string &text, std::string *error) {
       return false;
     }
     std::string name = bone.at("name").get<std::string>();
-    where            = where + " ('" + name + "')";
-    int parent       = -1;
+    where += " ('";
+    where += name;
+    where += "')";
+    int parent = -1;
     if (bone.contains("parent") && !bone.at("parent").is_null()) {
       if (!bone.at("parent").is_string()) {
         okSetError(error, where + ": 'parent' must be a bone name or null");
@@ -250,8 +252,11 @@ bool OkSkeleton::fromJson(const std::string &text, std::string *error) {
       std::string parentName = bone.at("parent").get<std::string>();
       parent                 = parsed.findBone(parentName);
       if (parent < 0) {
-        okSetError(error, where + ": parent '" + parentName +
-                              "' is not an earlier bone");
+        std::string text = where;
+        text += ": parent '";
+        text += parentName;
+        text += "' is not an earlier bone";
+        okSetError(error, text);
         return false;
       }
     }

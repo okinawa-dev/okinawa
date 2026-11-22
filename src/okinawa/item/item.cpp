@@ -445,6 +445,10 @@ void OkItem::_initVertexArray(GLuint useVbo, GLuint useEbo) {
     VAO = 0;
   }
   glGenVertexArrays(1, &VAO);
+  // From a constructor this reaches OkItem's own (empty) hook, on purpose:
+  // the array made there is empty, and a subclass points its attributes
+  // when it uploads geometry.
+  // NOLINTNEXTLINE(clang-analyzer-optin.cplusplus.VirtualCall)
   _onVertexArrayCreated();
   if (useVbo == 0) {
     return;  // an empty array, to be filled by the caller that owns it

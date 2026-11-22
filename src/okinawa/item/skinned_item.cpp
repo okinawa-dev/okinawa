@@ -8,6 +8,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -200,7 +201,7 @@ glm::vec3 OkSkinnedItem::skinPoint(const glm::vec3 &point,
     if (weight <= 0.0f) {
       continue;
     }
-    size_t joint = static_cast<size_t>(jointsOfVertex[k] + 0.5f);
+    size_t joint = static_cast<size_t>(std::lround(jointsOfVertex[k]));
     if (joint >= matrices.size()) {
       continue;
     }
@@ -357,7 +358,7 @@ void OkSkinnedItem::detachFromBone(OkObject *object) {
     }
     alive.push_back(attachments[i]);
   }
-  attachments = alive;
+  attachments = std::move(alive);
 }
 
 int OkSkinnedItem::getBoneAttachmentCount() const {
@@ -395,5 +396,5 @@ void OkSkinnedItem::placeAttachments() {
     }
     attachments[i].object->setLocalMatrix(place);
   }
-  attachments = alive;
+  attachments = std::move(alive);
 }

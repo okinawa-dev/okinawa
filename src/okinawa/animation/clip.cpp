@@ -7,6 +7,7 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -316,7 +317,7 @@ bool OkClip::fromJson(const std::string &text, std::string *error) {
       return false;
     }
   }
-  *this = parsed;
+  *this = std::move(parsed);
   return true;
 }
 

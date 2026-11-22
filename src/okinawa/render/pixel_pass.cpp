@@ -184,8 +184,8 @@ void OkPixelPass::releaseBuffers() {
     glDeleteFramebuffers(1, &framebuffer);
     framebuffer = 0;
   }
-  GLuint textures[3] = {albedoTex, normalIdTex, depthTex};
-  for (int i = 0; i < 3; i++) {
+  std::array<GLuint, 3> textures = {albedoTex, normalIdTex, depthTex};
+  for (size_t i = 0; i < textures.size(); i++) {
     if (textures[i] != 0) {
       glDeleteTextures(1, &textures[i]);
     }
@@ -231,9 +231,12 @@ bool OkPixelPass::ensureBuffers(int newWidth, int newHeight) {
                          depthTex, 0);
   glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT,
                             GL_RENDERBUFFER, depthBuffer);
-  GLenum drawBuffers[3] = {GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1,
-                           GL_COLOR_ATTACHMENT2};
-  glDrawBuffers(3, drawBuffers);
+  std::array<GLenum, 3> drawBuffers = {
+      GL_COLOR_ATTACHMENT0,
+      GL_COLOR_ATTACHMENT1,
+      GL_COLOR_ATTACHMENT2,
+  };
+  glDrawBuffers(static_cast<GLsizei>(drawBuffers.size()), drawBuffers.data());
   GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
   glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previous));
   if (status != GL_FRAMEBUFFER_COMPLETE) {

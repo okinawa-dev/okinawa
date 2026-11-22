@@ -201,9 +201,9 @@ namespace {
     static void collectBelow(const cgltf_node                *node,
                              std::vector<const cgltf_node *> *nodes);
     void        gatherJoints(const std::vector<const cgltf_node *> &nodes);
-    const cgltf_node *rootJointOf(const cgltf_skin *skin, size_t *index) const;
-    bool              buildSkeleton();
-    bool              visit(const cgltf_node *node, int parentBone);
+    static const cgltf_node *rootJointOf(const cgltf_skin *skin, size_t *index);
+    bool                     buildSkeleton();
+    bool                     visit(const cgltf_node *node, int parentBone);
     int addBoneFor(const cgltf_node *node, int parentBone, bool isJoint);
     int boneAbove(const cgltf_node *node) const;
     std::string uniqueName(const cgltf_node *node) const;
@@ -211,7 +211,7 @@ namespace {
     std::string cacheImage(const std::string &name, const unsigned char *bytes,
                            size_t size);
     std::string texturePathFor(const cgltf_material *material);
-    OkMaterial  materialFor(const cgltf_material *material);
+    OkMaterial  materialFor(const cgltf_material *source);
     void addPrimitive(const cgltf_node *node, const cgltf_primitive *primitive,
                       size_t index);
     void readInfluences(const cgltf_skin                          *skin,
@@ -443,7 +443,7 @@ namespace {
    *        the same skin above it. Null for a skin without joints.
    */
   const cgltf_node *GltfBuilder::rootJointOf(const cgltf_skin *skin,
-                                             size_t           *index) const {
+                                             size_t           *index) {
     std::set<const cgltf_node *> joints;
     for (size_t k = 0; k < skin->joints_count; k++) {
       joints.insert(skin->joints[k]);
@@ -531,7 +531,7 @@ namespace {
             hasBinds ? glm::make_mat4(&binds[k * 16]) : glm::mat4(1.0f);
         sceneBinds.push_back(local * fromScene);
       }
-      std::string conflict = "";
+      std::string conflict;
       for (size_t k = 0; k < skin->joints_count && conflict.empty(); k++) {
         std::map<const cgltf_node *, glm::mat4>::const_iterator known =
             jointBind.find(skin->joints[k]);
@@ -541,10 +541,12 @@ namespace {
         }
       }
       if (!conflict.empty()) {
-        note(name +
-             " disagrees with an earlier skin about the bind pose "
-             "of joint '" +
-             conflict + "': its meshes are skipped");
+        std::string text = name;
+        text +=
+            " disagrees with an earlier skin about the bind pose of joint '";
+        text += conflict;
+        text += "': its meshes are skipped";
+        note(text);
         rejectedSkins.insert(skin);
         continue;
       }
@@ -717,7 +719,7 @@ namespace {
       return known->second;
     }
     std::string index = std::to_string(cgltf_image_index(data, image));
-    std::string found = "";
+    std::string found;
     if (image->buffer_view != nullptr) {
       const unsigned char *bytes = cgltf_buffer_view_data(image->buffer_view);
       if (bytes == nullptr) {
@@ -1186,7 +1188,7 @@ namespace {
           if (!(weight > 0.0f)) {
             continue;  // nothing to carry, whatever joint it names
           }
-          size_t local = static_cast<size_t>(joints[set][k] + 0.5f);
+          size_t local = static_cast<size_t>(std::lround(joints[set][k]));
           if (local >= skin->joints_count) {
             past = true;
             continue;
@@ -1330,8 +1332,10 @@ bool OkGltfImporter::importFile(const std::string &path, Result *out) {
   for (size_t i = 0; i < data->extensions_required_count; i++) {
     std::string extension = data->extensions_required[i];
     if (isDataExtension(extension)) {
-      out->error = "'" + path + "' requires the glTF extension '" + extension +
-                   "', which the engine does not support";
+      out->error = "'" + path;
+      out->error += "' requires the glTF extension '";
+      out->error += extension;
+      out->error += "', which the engine does not support";
       OkLogger::error("Gltf", out->error);
       cgltf_free(data);
       return false;
@@ -1340,7 +1344,7 @@ bool OkGltfImporter::importFile(const std::string &path, Result *out) {
   cgltf_result loaded = cgltf_load_buffers(&options, data, path.c_str());
   if (loaded != cgltf_result_success) {
     // Name the buffer file that could not be had, not only the .gltf.
-    std::string missing = "";
+    std::string missing;
     for (size_t b = 0; b < data->buffers_count && missing.empty(); b++) {
       const cgltf_buffer &buffer = data->buffers[b];
       if (buffer.data == nullptr && buffer.uri != nullptr &&
