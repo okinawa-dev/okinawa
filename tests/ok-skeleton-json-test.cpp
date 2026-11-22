@@ -7,6 +7,7 @@
 #include <glm/gtc/quaternion.hpp>
 #include <nlohmann/json.hpp>
 #include <string>
+#include <unistd.h>
 
 using Catch::Matchers::WithinAbs;
 
@@ -97,6 +98,45 @@ TEST_CASE("A bad document is refused with a message saying where",
         R"({"format":"okinawa-skeleton","version":99,"bones":[]})", &error));
     REQUIRE(mentions(error, "version"));
   }
+  SECTION("a version past the range of an int") {
+    // 2^32 + 1 truncates to 1 when read as a 32-bit int.
+    REQUIRE_FALSE(skeleton.fromJson(
+        R"({"format":"okinawa-skeleton","version":4294967297,"bones":[)"
+        R"({"name":"a","parent":null,"translation":[0,0,0],)"
+        R"("rotation":[0,0,0,1]}]})",
+        &error));
+    REQUIRE(mentions(error, "version"));
+  }
+  SECTION("a translation too large for a float") {
+    REQUIRE_FALSE(skeleton.fromJson(
+        R"({"format":"okinawa-skeleton","version":1,"bones":[)"
+        R"({"name":"a","translation":[1e300,0,0],"rotation":[0,0,0,1]}]})",
+        &error));
+    REQUIRE(mentions(error, "translation"));
+  }
+  SECTION("a rotation too large for a float") {
+    REQUIRE_FALSE(skeleton.fromJson(
+        R"({"format":"okinawa-skeleton","version":1,"bones":[)"
+        R"({"name":"a","translation":[0,0,0],"rotation":[0,0,-1e300,1]}]})",
+        &error));
+    REQUIRE(mentions(error, "rotation"));
+  }
+  SECTION("a scale too large for a float") {
+    REQUIRE_FALSE(skeleton.fromJson(
+        R"({"format":"okinawa-skeleton","version":1,"bones":[)"
+        R"({"name":"a","translation":[0,0,0],"rotation":[0,0,0,1],)"
+        R"("scale":[1,1e300,1]}]})",
+        &error));
+    REQUIRE(mentions(error, "scale"));
+  }
+  SECTION("a scale with a zero") {
+    REQUIRE_FALSE(skeleton.fromJson(
+        R"({"format":"okinawa-skeleton","version":1,"bones":[)"
+        R"({"name":"a","translation":[0,0,0],"rotation":[0,0,0,1],)"
+        R"("scale":[1,0,1]}]})",
+        &error));
+    REQUIRE(mentions(error, "scale"));
+  }
   SECTION("a parent that comes later") {
     REQUIRE_FALSE(skeleton.fromJson(
         R"({"format":"okinawa-skeleton","version":1,"bones":[)"
@@ -119,9 +159,24 @@ TEST_CASE("A bad document is refused with a message saying where",
   REQUIRE(skeleton.getBoneCount() == 2);
 }
 
-TEST_CASE("save and load go through a file", "[skeleton-json]") {
+TEST_CASE("An empty skeleton is not saved", "[skeleton-json]") {
   std::filesystem::path file =
-      std::filesystem::temp_directory_path() / "okinawa-test.skeleton.json";
+      std::filesystem::temp_directory_path() /
+      ("okinawa-test-empty-" + std::to_string(getpid()) + ".skeleton.json");
+  std::filesystem::remove(file);
+  OkSkeleton  empty;
+  std::string error;
+  REQUIRE_FALSE(empty.save(file.string(), &error));
+  REQUIRE(mentions(error, "skeleton has no bones"));
+  REQUIRE_FALSE(std::filesystem::exists(file));
+}
+
+TEST_CASE("save and load go through a file", "[skeleton-json]") {
+  // One name per process, so two test runs never share the file.
+  std::filesystem::path file =
+      std::filesystem::temp_directory_path() /
+      ("okinawa-test-" + std::to_string(getpid()) + ".skeleton.json");
+  std::filesystem::remove(file);
   std::string error;
   REQUIRE(pelvisAndNeck().save(file.string(), &error));
   OkSkeleton back;

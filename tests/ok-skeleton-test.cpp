@@ -5,6 +5,7 @@
 #include <cmath>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -61,6 +62,26 @@ TEST_CASE("A bone with a bad parent, a duplicate or no name is refused",
   REQUIRE(skeleton.addBone("", 0, glm::vec3(0.0f), identity()) == -1);
   REQUIRE(skeleton.addBone("zero", 0, glm::vec3(0.0f),
                            OkSkeleton::makeQuat(0.0f, 0.0f, 0.0f, 0.0f)) == -1);
+  REQUIRE(skeleton.getBoneCount() == 3);
+}
+
+TEST_CASE("A bone with a non-finite or zero-scale transform is refused",
+          "[skeleton]") {
+  OkSkeleton skeleton = arm();
+  float      inf      = std::numeric_limits<float>::infinity();
+  float      nan      = std::numeric_limits<float>::quiet_NaN();
+  REQUIRE(skeleton.addBone("t", 0, glm::vec3(inf, 0.0f, 0.0f), identity()) ==
+          -1);
+  REQUIRE(skeleton.addBone("t", 0, glm::vec3(0.0f, nan, 0.0f), identity()) ==
+          -1);
+  REQUIRE(skeleton.addBone("r", 0, glm::vec3(0.0f),
+                           OkSkeleton::makeQuat(nan, 0.0f, 0.0f, 1.0f)) == -1);
+  REQUIRE(skeleton.addBone("r", 0, glm::vec3(0.0f),
+                           OkSkeleton::makeQuat(0.0f, 0.0f, 0.0f, inf)) == -1);
+  REQUIRE(skeleton.addBone("s", 0, glm::vec3(0.0f), identity(),
+                           glm::vec3(1.0f, inf, 1.0f)) == -1);
+  REQUIRE(skeleton.addBone("s", 0, glm::vec3(0.0f), identity(),
+                           glm::vec3(1.0f, 1.0f, 0.0f)) == -1);
   REQUIRE(skeleton.getBoneCount() == 3);
 }
 
@@ -129,11 +150,43 @@ TEST_CASE("compose and decompose are inverses", "[skeleton]") {
   glm::quat r = identity();
   glm::vec3 s(0.0f);
   OkSkeleton::decompose(matrix, &t, &r, &s);
+  REQUIRE_THAT(t.x, WithinAbs(1.0f, CLOSE));
+  REQUIRE_THAT(t.y, WithinAbs(2.0f, CLOSE));
   REQUIRE_THAT(t.z, WithinAbs(3.0f, CLOSE));
   REQUIRE_THAT(s.x, WithinAbs(2.0f, CLOSE));
+  REQUIRE_THAT(s.y, WithinAbs(3.0f, CLOSE));
   REQUIRE_THAT(s.z, WithinAbs(4.0f, CLOSE));
   // q and -q are the same rotation.
   REQUIRE_THAT(std::fabs(glm::dot(r, rotation)), WithinAbs(1.0f, CLOSE));
+}
+
+TEST_CASE("decompose gives a mirrored matrix a negative x scale",
+          "[skeleton]") {
+  glm::quat rotation =
+      glm::angleAxis(0.4f, glm::normalize(glm::vec3(0.0f, 1.0f, 1.0f)));
+  glm::mat4 matrix = OkSkeleton::compose(glm::vec3(0.0f), rotation,
+                                         glm::vec3(-1.0f, 1.0f, 1.0f));
+
+  glm::vec3 t(9.0f);
+  glm::quat r = identity();
+  glm::vec3 s(0.0f);
+  OkSkeleton::decompose(matrix, &t, &r, &s);
+  REQUIRE_THAT(s.x, WithinAbs(-1.0f, CLOSE));
+  REQUIRE_THAT(s.y, WithinAbs(1.0f, CLOSE));
+  REQUIRE_THAT(s.z, WithinAbs(1.0f, CLOSE));
+  REQUIRE_THAT(std::fabs(glm::dot(r, rotation)), WithinAbs(1.0f, CLOSE));
+  REQUIRE_THAT(t.x, WithinAbs(0.0f, CLOSE));
+}
+
+TEST_CASE("compose scales, then turns, then moves", "[skeleton]") {
+  glm::mat4 matrix =
+      OkSkeleton::compose(glm::vec3(1.0f, 0.0f, 0.0f), aroundZ(HALF_PI),
+                          glm::vec3(2.0f, 1.0f, 1.0f));
+  glm::vec4 moved = matrix * glm::vec4(1.0f, 0.0f, 0.0f, 1.0f);
+  // (1,0,0) scaled to (2,0,0), turned to (0,2,0), moved to (1,2,0).
+  REQUIRE_THAT(moved.x, WithinAbs(1.0f, CLOSE));
+  REQUIRE_THAT(moved.y, WithinAbs(2.0f, CLOSE));
+  REQUIRE_THAT(moved.z, WithinAbs(0.0f, CLOSE));
 }
 
 TEST_CASE("makeQuat takes x, y, z, w in that order", "[skeleton]") {

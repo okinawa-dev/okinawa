@@ -6,6 +6,8 @@
 // only by .cpp files, so nlohmann stays out of every public header.
 
 #include "skeleton.hpp"
+#include <climits>
+#include <cmath>
 #include <fstream>
 #include <glm/glm.hpp>
 #include <nlohmann/json.hpp>
@@ -18,36 +20,77 @@ inline void okSetError(std::string *error, const std::string &text) {
   }
 }
 
-/** @brief Three numbers into a vector; false for anything else. */
+/**
+ * @brief The number in `value` as a float; false when it is not a number
+ *        or does not stay finite as a float (1e300 becomes infinity).
+ */
+inline bool okJsonFloat(const nlohmann::json &value, float *out) {
+  if (!value.is_number()) {
+    return false;
+  }
+  float number = value.get<float>();
+  if (!std::isfinite(number)) {
+    return false;
+  }
+  *out = number;
+  return true;
+}
+
+/**
+ * @brief An integer that fits an int; false for a float, a string or an
+ *        integer outside int range (which get<int>() would truncate).
+ */
+inline bool okJsonInt(const nlohmann::json &value, int *out) {
+  if (value.is_number_unsigned()) {
+    unsigned long long number = value.get<unsigned long long>();
+    if (number > static_cast<unsigned long long>(INT_MAX)) {
+      return false;
+    }
+    *out = static_cast<int>(number);
+    return true;
+  }
+  if (!value.is_number_integer()) {
+    return false;
+  }
+  long long number = value.get<long long>();
+  if (number < static_cast<long long>(INT_MIN) ||
+      number > static_cast<long long>(INT_MAX)) {
+    return false;
+  }
+  *out = static_cast<int>(number);
+  return true;
+}
+
+/** @brief Three finite numbers into a vector; false for anything else. */
 inline bool okJsonVec3(const nlohmann::json &value, glm::vec3 *out) {
   if (!value.is_array() || value.size() != 3) {
     return false;
   }
+  float numbers[3] = {0.0f, 0.0f, 0.0f};
   for (size_t i = 0; i < 3; i++) {
-    if (!value[i].is_number()) {
+    if (!okJsonFloat(value[i], &numbers[i])) {
       return false;
     }
   }
-  *out = glm::vec3(value[0].get<float>(), value[1].get<float>(),
-                   value[2].get<float>());
+  *out = glm::vec3(numbers[0], numbers[1], numbers[2]);
   return true;
 }
 
-/** @brief Four numbers, x y z w, into a normalised quaternion. */
+/** @brief Four finite numbers, x y z w, into a normalised quaternion. */
 inline bool okJsonQuat(const nlohmann::json &value, glm::quat *out) {
   if (!value.is_array() || value.size() != 4) {
     return false;
   }
+  float numbers[4] = {0.0f, 0.0f, 0.0f, 0.0f};
   for (size_t i = 0; i < 4; i++) {
-    if (!value[i].is_number()) {
+    if (!okJsonFloat(value[i], &numbers[i])) {
       return false;
     }
   }
   glm::quat q =
-      OkSkeleton::makeQuat(value[0].get<float>(), value[1].get<float>(),
-                           value[2].get<float>(), value[3].get<float>());
+      OkSkeleton::makeQuat(numbers[0], numbers[1], numbers[2], numbers[3]);
   float length = glm::length(q);
-  if (length < 1e-6f) {
+  if (!std::isfinite(length) || length < 1e-6f) {
     return false;
   }
   *out = q / length;

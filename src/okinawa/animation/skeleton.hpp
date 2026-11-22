@@ -64,8 +64,10 @@ public:
    *
    * @param parent an existing bone's index, or -1 for a root.
    * @return the new bone's index, or -1 when refused: an empty or
-   *         repeated name, a parent that is not an earlier bone, or a
-   *         rotation of zero length. The rotation is stored normalised.
+   *         repeated name, a parent that is not an earlier bone, a
+   *         translation, rotation or scale that is not finite, a scale
+   *         with a zero component, or a rotation of zero length. The
+   *         rotation is stored normalised.
    */
   int addBone(const std::string &name, int parent, const glm::vec3 &translation,
               const glm::quat &rotation);
@@ -103,6 +105,7 @@ public:
    *         the skeleton is then unchanged.
    */
   bool fromJson(const std::string &text, std::string *error);
+  /** @brief Write toJson() to `path`; false for a skeleton with no bones. */
   bool save(const std::string &path, std::string *error) const;
   bool load(const std::string &path, std::string *error);
 

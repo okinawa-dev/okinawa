@@ -15,6 +15,19 @@ namespace {
 
   const char *const SKELETON_FORMAT = "okinawa-skeleton";
 
+  bool isFinite(const glm::vec3 &v) {
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+  }
+
+  bool isFinite(const glm::quat &q) {
+    return std::isfinite(q.x) && std::isfinite(q.y) && std::isfinite(q.z) &&
+           std::isfinite(q.w);
+  }
+
+  bool hasZero(const glm::vec3 &v) {
+    return v.x == 0.0f || v.y == 0.0f || v.z == 0.0f;
+  }
+
 }  // namespace
 
 const int OkSkeleton::FORMAT_VERSION;
@@ -55,8 +68,12 @@ int OkSkeleton::addBone(const std::string &name, int parent,
   if (parent < -1 || parent >= static_cast<int>(bones.size())) {
     return -1;
   }
+  if (!isFinite(translation) || !isFinite(rotation) || !isFinite(scale) ||
+      hasZero(scale)) {
+    return -1;
+  }
   float length = glm::length(rotation);
-  if (length < MIN_QUAT_LENGTH) {
+  if (!std::isfinite(length) || length < MIN_QUAT_LENGTH) {
     return -1;
   }
   OkBone bone;
@@ -200,9 +217,9 @@ bool OkSkeleton::fromJson(const std::string &text, std::string *error) {
     okSetError(error, "Not an okinawa-skeleton document");
     return false;
   }
-  if (!doc.contains("version") || !doc["version"].is_number_integer() ||
-      doc["version"].get<int>() < 1 ||
-      doc["version"].get<int>() > FORMAT_VERSION) {
+  int version = 0;
+  if (!doc.contains("version") || !okJsonInt(doc["version"], &version) ||
+      version < 1 || version > FORMAT_VERSION) {
     okSetError(error, "Unsupported okinawa-skeleton version");
     return false;
   }
@@ -252,8 +269,9 @@ bool OkSkeleton::fromJson(const std::string &text, std::string *error) {
       return false;
     }
     glm::vec3 scale(1.0f);
-    if (bone.contains("scale") && !okJsonVec3(bone.at("scale"), &scale)) {
-      okSetError(error, where + ": 'scale' must be three numbers");
+    if (bone.contains("scale") &&
+        (!okJsonVec3(bone.at("scale"), &scale) || hasZero(scale))) {
+      okSetError(error, where + ": 'scale' must be three non-zero numbers");
       return false;
     }
     if (parsed.addBone(name, parent, translation, rotation, scale) < 0) {
@@ -266,6 +284,11 @@ bool OkSkeleton::fromJson(const std::string &text, std::string *error) {
 }
 
 bool OkSkeleton::save(const std::string &path, std::string *error) const {
+  // load() refuses a document without bones, so save() never writes one.
+  if (bones.empty()) {
+    okSetError(error, "skeleton has no bones");
+    return false;
+  }
   return okWriteTextFile(path, toJson(), error);
 }
 
