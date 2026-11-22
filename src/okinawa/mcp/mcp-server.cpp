@@ -206,9 +206,9 @@ namespace {
   }
 
   // The six numbers the `view` tool takes and reproduces: the avatar position
-  // (x,y,z) and the orbit camera angle (yaw_deg, pitch_deg, distance). Pass
-  // this object straight back to `view` to restore the exact viewpoint. Loop
-  // thread.
+  // (x,y,z, in the world, wherever the avatar is attached) and the orbit
+  // camera angle (yaw_deg, pitch_deg, distance). Pass this object straight
+  // back to `view` to restore the exact viewpoint. Loop thread.
   json viewJson() {
     json      v;
     OkAvatar *avatar = OkCore::getActiveAvatar();
@@ -902,11 +902,13 @@ namespace {
       }
       if (obj != nullptr && (hasX || hasY || hasZ)) {
         // Whatever the caller left out keeps the value it has now,
-        // which is only knowable here, on the loop thread.
+        // which is only knowable here, on the loop thread. World values,
+        // the ones viewJson reports, so a view passed back is the same.
         OkPoint p = obj->getPosition();
-        obj->setPosition(hasX ? static_cast<float>(wantX) : p.x(),
-                         hasY ? static_cast<float>(wantY) : p.y(),
-                         hasZ ? static_cast<float>(wantZ) : p.z());
+        obj->setWorldPosition(
+            OkPoint(hasX ? static_cast<float>(wantX) : p.x(),
+                    hasY ? static_cast<float>(wantY) : p.y(),
+                    hasZ ? static_cast<float>(wantZ) : p.z()));
       }
       if (cam != nullptr) {
         if (cam->isOrbit() && (hasYaw || hasPitch || hasDist)) {

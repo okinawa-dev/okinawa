@@ -2,10 +2,15 @@
 #include "okinawa/mcp/mcp-config.hpp"
 #ifdef OKINAWA_WITH_MCP
 
+#include "okinawa/avatar/avatar.hpp"
+#include "okinawa/avatar/controllers/ground_controller.hpp"
+#include "okinawa/core/camera.hpp"
+#include "okinawa/core/core.hpp"
 #include "okinawa/mcp/mcp-server.hpp"
 #include "okinawa/mcp/mcp-tools.hpp"
 #include "okinawa/utils/logger.hpp"
 #include <catch2/catch_test_macros.hpp>
+#include <cmath>
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -188,6 +193,59 @@ TEST_CASE("Keys pressed with no input to take them are an error",
   REQUIRE(has(one, "\"isError\":true"));
   REQUIRE(has(one, "press_key: no input to press keys on"));
   REQUIRE(has(many, "press_keys: no input to press keys on"));
+}
+
+TEST_CASE("view places an attached avatar in the world and round-trips",
+          "[mcp-server]") {
+  RegistryGuard guard;
+  OkMcpServer   server(TEST_PORT + 1);
+  if (!server.start()) {
+    SKIP("port " << (TEST_PORT + 1) << " is used by something else here");
+  }
+  // No engine: the loop work runs inline. A camera so there is an active
+  // one, and an avatar whose body rides on a moved, turned parent.
+  OkCore::clearCameras();
+  OkCore::addCamera(new OkCamera("view-camera", 800, 600));
+  OkCamera rig("view-rig", 800, 600);
+  rig.setPosition(20.0f, 1.0f, -5.0f);
+  rig.setRotation(0.0f, 0.9f, 0.2f);
+  OkCamera body("view-body", 800, 600);
+  body.attachTo(&rig);
+  body.setPosition(1.0f, 2.0f, 3.0f);
+  OkAvatar *avatar = new OkAvatar(&body, new OkGroundController());
+  OkCore::setActiveAvatar(avatar);
+  OkPoint before = body.getPosition();
+
+  json moved = json::parse(
+      json::parse(OkMcp::call("view", R"({"x":4})"))["content"][0]["text"]
+          .get<std::string>());
+  OkPoint after = body.getPosition();
+  // Omitted axes keep their world value; the one given is a world one.
+  bool placed = std::fabs(after.x() - 4.0f) < 1e-3f &&
+                std::fabs(after.y() - before.y()) < 1e-3f &&
+                std::fabs(after.z() - before.z()) < 1e-3f;
+  // What it reports is where the avatar is: passed back, nothing moves.
+  bool reported = std::fabs(moved["x"].get<float>() - after.x()) < 1e-3f &&
+                  std::fabs(moved["y"].get<float>() - after.y()) < 1e-3f &&
+                  std::fabs(moved["z"].get<float>() - after.z()) < 1e-3f;
+  json same;
+  same["x"] = moved["x"];
+  same["y"] = moved["y"];
+  same["z"] = moved["z"];
+  OkMcp::call("view", same.dump());
+  OkPoint again  = body.getPosition();
+  bool    stayed = std::fabs(again.x() - after.x()) < 1e-3f &&
+                   std::fabs(again.y() - after.y()) < 1e-3f &&
+                   std::fabs(again.z() - after.z()) < 1e-3f;
+
+  OkCore::setActiveAvatar(nullptr);
+  delete avatar;
+  body.detachFromParent();
+  OkCore::clearCameras();
+  server.stop();
+  REQUIRE(placed);
+  REQUIRE(reported);
+  REQUIRE(stayed);
 }
 
 namespace {
