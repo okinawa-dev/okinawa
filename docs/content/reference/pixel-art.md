@@ -79,6 +79,7 @@ preview.
 | `depthEdge` | 0.1 | A step in depth (world units) that is an edge. |
 | `palette` | empty | Colours allowed; empty keeps every colour. |
 | `stage` | `Stage::FULL` | Where the pass stops (see Stages). |
+| `onlyObject` | 0 | 0 keeps every object; otherwise only that object's pixels (see Layers). |
 
 A pixel is lit as `ambient + (1 - ambient) * band / (bands - 1)`, where the
 band is the key light's lambert term cut into `bands` steps.
@@ -97,6 +98,17 @@ palette, no outline), `Stage::BANDS` cuts the light into `bands` steps,
 `Stage::PALETTE` snaps every colour to the palette (keeping the outline's
 reserved colour out of the fill, as the full pass does), and `Stage::FULL`,
 the default, adds the outline.
+
+### Layers
+
+`Settings::onlyObject` keeps the pixels of one object alone (its index in
+the list plus one) and leaves every other pixel empty. Every object is
+still drawn, so the ones in front hide it: a sword drawn with the body it
+is held by, `onlyObject` the sword's, comes out as the sword the full
+render shows (its own outline included, since the outline is always on an
+object's own pixels), with a hole wherever the body is in front. Rendered
+next to the body alone, the two can be composited in a game and swapped
+for another weapon.
 
 ## The outline
 

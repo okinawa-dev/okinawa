@@ -289,3 +289,37 @@ TEST_CASE("The outline can be the silhouette alone", "[pixel-outline]") {
   delete back;
   delete front;
 }
+
+TEST_CASE("One object's pixels can be kept alone, the others hiding it",
+          "[pixel-outline]") {
+  TestGLFWContext context;
+  OkConfig::setBool("graphics.textures", true);
+  // Object 1, near, over the left half; object 2, far, everywhere.
+  OkItem *near = quadItem("near", -2.0f, -2.0f, 0.0f, 2.0f, -1.0f);
+  OkItem *far  = quadItem("far", -2.0f, -2.0f, 2.0f, 2.0f, -2.0f);
+  std::vector<OkObject *> two;
+  two.push_back(near);
+  two.push_back(far);
+  OkPixelPass::Settings      settings = blueOutline();
+  std::vector<unsigned char> all      = draw(settings, two);
+  REQUIRE(settings.onlyObject == 0);  // every object by default
+  settings.onlyObject              = 2;
+  std::vector<unsigned char> back  = draw(settings, two);
+  settings.onlyObject              = 1;
+  std::vector<unsigned char> front = draw(settings, two);
+  for (int y = 0; y < SIDE; y++) {
+    for (int x = 0; x < SIDE; x++) {
+      size_t i = (static_cast<size_t>(y) * SIDE + x) * 4;
+      // The left half is the near object's: hidden in the far one's
+      // pixels, kept as the full render drew it in its own.
+      const std::vector<unsigned char> &kept  = x < SIDE / 2 ? front : back;
+      const std::vector<unsigned char> &other = x < SIDE / 2 ? back : front;
+      for (int k = 0; k < 4; k++) {
+        REQUIRE(kept[i + k] == all[i + k]);
+      }
+      REQUIRE(isEmpty(other, x, y));
+    }
+  }
+  delete near;
+  delete far;
+}

@@ -94,6 +94,7 @@ OkPixelPass::Settings::Settings() {
   outlineColor[2]    = DEFAULT_OUTLINE_B;
   depthEdge          = DEFAULT_EDGE;
   stage              = Stage::FULL;
+  onlyObject         = 0;
 }
 
 OkPixelPass::OkPixelPass() {
@@ -416,6 +417,8 @@ bool OkPixelPass::render(OkRenderTarget &target, const float *viewMatrix,
   setInt(resolveProgram, "outlineIndex", outlineIndex);
   setInt(resolveProgram, "thinKeepsColor", settings.thinKeepsColor ? 1 : 0);
   setInt(resolveProgram, "stage", static_cast<int>(settings.stage));
+  setInt(resolveProgram, "onlyObject",
+         std::min(std::max(settings.onlyObject, 0), MAX_OBJECTS));
   GLint paletteLoc = glGetUniformLocation(resolveProgram, "palette");
   if (paletteLoc != -1 && paletteSize > 0) {
     glUniform3fv(paletteLoc, paletteSize, colors.data());

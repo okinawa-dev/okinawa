@@ -25,6 +25,8 @@ uniform int   thinKeepsColor;  // 1: a pixel empty on both sides is lit
 // 0 lit, 1 bands, 2 palette, 3 full (OkPixelPass::Stage's values). Set
 // on every draw: left unset it is 0 and the pass would stop at the light.
 uniform int   stage;
+// 0 keeps every object; otherwise only this object's pixels (its id).
+uniform int   onlyObject;
 
 const int    MAX_PALETTE = 64;  // OkPalette::MAX_COLORS
 uniform vec3 palette[MAX_PALETTE];
@@ -92,6 +94,12 @@ void main() {
   }
   float id    = texelFetch(normalIdTex, p, 0).a;
   float depth = texelFetch(depthTex, p, 0).r;
+  // One object's layer: the others' pixels are left empty, after they
+  // have hidden whatever of it is behind them.
+  if (onlyObject > 0 && abs(id * 255.0 - float(onlyObject)) > 0.5) {
+    FragColor = vec4(0.0);
+    return;
+  }
   // Nothing on both sides, one way or the other: a feature one pixel
   // wide, all silhouette.
   bool thin = (!coveredAt(p + ivec2(1, 0), size) &&
