@@ -178,3 +178,67 @@ TEST_CASE("sampleFor puts the clip's bones on a skeleton by name", "[clip]") {
   // ...and a bone the clip does not name stays at rest.
   REQUIRE_THAT(angleOf(pose.rotations[1]), WithinAbs(0.3f, CLOSE));
 }
+
+TEST_CASE("A clip of one frame holds it at every time", "[clip]") {
+  for (int pass = 0; pass < 2; pass++) {
+    OkClip                   clip;
+    std::vector<std::string> names;
+    names.push_back("root");
+    clip.setBoneNames(names);
+    clip.setLoop(pass == 1);
+    std::vector<glm::quat> rotations;
+    rotations.push_back(aroundZ(0.5f));
+    REQUIRE(clip.addFrame(glm::vec3(3.0f, 0.0f, 0.0f), rotations));
+    OkClip::Frame frame;
+    REQUIRE(clip.sample(-2.0f, &frame));
+    REQUIRE_THAT(frame.root.x, WithinAbs(3.0f, CLOSE));
+    REQUIRE(clip.sample(7.3f, &frame));
+    REQUIRE_THAT(frame.root.x, WithinAbs(3.0f, CLOSE));
+    REQUIRE_THAT(angleOf(frame.rotations[0]), WithinAbs(0.5f, CLOSE));
+  }
+}
+
+TEST_CASE("A time that is not a number samples the first frame", "[clip]") {
+  OkClip        clip = slide(true);
+  OkClip::Frame frame;
+  REQUIRE(clip.sample(std::numeric_limits<float>::quiet_NaN(), &frame));
+  REQUIRE_THAT(frame.root.x, WithinAbs(0.0f, CLOSE));
+  REQUIRE(clip.sample(std::numeric_limits<float>::infinity(), &frame));
+  REQUIRE_THAT(frame.root.x, WithinAbs(0.0f, CLOSE));
+}
+
+TEST_CASE("A huge time still samples a frame", "[clip]") {
+  // FLT_MAX * fps overflows a float to infinity; the clip must not cast
+  // that (or the NaN fmod makes of it) to an index.
+  float         huge = std::numeric_limits<float>::max();
+  OkClip::Frame frame;
+  OkClip        looping = slide(true);
+  REQUIRE(looping.sample(huge, &frame));
+  REQUIRE(std::isfinite(frame.root.x));
+  REQUIRE(frame.root.x >= 0.0f);
+  REQUIRE(frame.root.x <= 2.0f);
+  REQUIRE(looping.sample(-huge, &frame));
+  REQUIRE(std::isfinite(frame.root.x));
+  OkClip held = slide(false);
+  REQUIRE(held.sample(huge, &frame));
+  REQUIRE_THAT(frame.root.x, WithinAbs(2.0f, CLOSE));
+  REQUIRE(held.sample(-huge, &frame));
+  REQUIRE_THAT(frame.root.x, WithinAbs(0.0f, CLOSE));
+}
+
+TEST_CASE("sampleFor drops the root translation when the skeleton lacks the "
+          "clip's root bone",
+          "[clip]") {
+  OkSkeleton skeleton;
+  skeleton.addBone("hips", -1, glm::vec3(0.0f, 1.0f, 0.0f), identity());
+  skeleton.addBone("arm", 0, glm::vec3(1.0f, 0.0f, 0.0f), identity());
+  OkClip clip = slide(false);
+  OkPose pose;
+  REQUIRE(clip.sampleFor(skeleton, 0.1f, &pose));
+  // No bone named "root": every translation stays at rest...
+  REQUIRE_THAT(pose.translations[0].x, WithinAbs(0.0f, CLOSE));
+  REQUIRE_THAT(pose.translations[0].y, WithinAbs(1.0f, CLOSE));
+  REQUIRE_THAT(pose.translations[1].x, WithinAbs(1.0f, CLOSE));
+  // ...while the bones it does share still turn.
+  REQUIRE_THAT(angleOf(pose.rotations[1]), WithinAbs(HALF_PI, CLOSE));
+}

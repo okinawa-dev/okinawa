@@ -120,34 +120,40 @@ bool OkClip::sample(float time, Frame *out) const {
     *out = frames[0];
     return true;
   }
-  float  position = time * fps;
-  size_t first    = 0;
-  size_t second   = 0;
-  float  along    = 0.0f;
+  // In double: a huge float time times fps overflows a float, and
+  // fmod of infinity is NaN, which no cast to an index survives.
+  double position = static_cast<double>(time) * static_cast<double>(fps);
+  if (!std::isfinite(position)) {
+    *out = frames[0];
+    return true;
+  }
+  size_t first  = 0;
+  size_t second = 0;
+  float  along  = 0.0f;
   if (loop) {
-    float span = static_cast<float>(count);
-    position   = std::fmod(position, span);
-    if (position < 0.0f) {
+    double span = static_cast<double>(count);
+    position    = std::fmod(position, span);
+    if (position < 0.0) {
       position += span;
     }
     first = static_cast<size_t>(std::floor(position));
     if (first >= count) {
-      // A tiny negative time wraps to exactly `span` in floats.
+      // A tiny negative time can wrap to exactly `span`.
       first    = 0;
-      position = 0.0f;
+      position = 0.0;
     }
     second = (first + 1) % count;
-    along  = position - static_cast<float>(first);
+    along  = static_cast<float>(position - static_cast<double>(first));
   } else {
-    float last = static_cast<float>(count - 1);
-    position   = std::min(std::max(position, 0.0f), last);
-    first      = static_cast<size_t>(std::floor(position));
+    double last = static_cast<double>(count - 1);
+    position    = std::min(std::max(position, 0.0), last);
+    first       = static_cast<size_t>(std::floor(position));
     if (first >= count - 1) {
       *out = frames[count - 1];
       return true;
     }
     second = first + 1;
-    along  = position - static_cast<float>(first);
+    along  = static_cast<float>(position - static_cast<double>(first));
   }
   const Frame &from = frames[first];
   const Frame &to   = frames[second];
@@ -305,7 +311,10 @@ bool OkClip::fromJson(const std::string &text, std::string *error) {
       }
       rotations.push_back(q);
     }
-    parsed.addFrame(root, rotations);
+    if (!parsed.addFrame(root, rotations)) {
+      okSetError(error, where + ": refused");
+      return false;
+    }
   }
   *this = parsed;
   return true;
@@ -314,7 +323,7 @@ bool OkClip::fromJson(const std::string &text, std::string *error) {
 bool OkClip::save(const std::string &path, std::string *error) const {
   // fromJson() refuses a document without bones, so save() never writes one.
   if (boneNames.empty()) {
-    okSetError(error, "clip has no bones");
+    okSetError(error, path + ": Clip has no bones");
     return false;
   }
   return okWriteTextFile(path, toJson(), error);

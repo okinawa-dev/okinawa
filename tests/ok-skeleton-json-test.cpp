@@ -167,7 +167,8 @@ TEST_CASE("An empty skeleton is not saved", "[skeleton-json]") {
   OkSkeleton  empty;
   std::string error;
   REQUIRE_FALSE(empty.save(file.string(), &error));
-  REQUIRE(mentions(error, "skeleton has no bones"));
+  REQUIRE(mentions(error, "Skeleton has no bones"));
+  REQUIRE(mentions(error, file.string()));
   REQUIRE_FALSE(std::filesystem::exists(file));
 }
 

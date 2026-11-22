@@ -111,6 +111,12 @@ TEST_CASE("A bad clip document is refused with a message saying where",
     REQUIRE(mentions(error, "frame 0"));
     REQUIRE(mentions(error, "root"));
   }
+  SECTION("a rotation of zero length") {
+    doc["frames"][1]["rotations"][0] = nlohmann::json::array({0, 0, 0, 0});
+    REQUIRE_FALSE(clip.fromJson(doc.dump(), &error));
+    REQUIRE(mentions(error, "frame 1"));
+    REQUIRE(mentions(error, "'root'"));
+  }
   SECTION("a bone named twice") {
     doc["bones"] = nlohmann::json::array({"root", "root"});
     REQUIRE_FALSE(clip.fromJson(doc.dump(), &error));
@@ -136,7 +142,8 @@ TEST_CASE("A clip with no bones is not saved", "[clip-json]") {
   OkClip      empty;
   std::string error;
   REQUIRE_FALSE(empty.save(file.string(), &error));
-  REQUIRE(mentions(error, "clip has no bones"));
+  REQUIRE(mentions(error, "Clip has no bones"));
+  REQUIRE(mentions(error, file.string()));
   REQUIRE_FALSE(std::filesystem::exists(file));
 }
 

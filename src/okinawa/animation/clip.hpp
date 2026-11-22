@@ -65,7 +65,10 @@ public:
   bool sample(float time, Frame *out) const;
   /**
    * @brief The clip at a time, as a pose of `skeleton`: the skeleton's
-   *        rest pose with every bone the clip names replaced.
+   *        rest pose with every bone the clip names replaced. Bones
+   *        the skeleton lacks are skipped; when that is the clip's root
+   *        (its first bone), the root translation is dropped and every
+   *        bone keeps its rest translation.
    * @return false when the clip has no frames.
    */
   bool sampleFor(const OkSkeleton &skeleton, float time, OkPose *out) const;

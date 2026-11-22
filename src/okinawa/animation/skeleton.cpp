@@ -286,7 +286,7 @@ bool OkSkeleton::fromJson(const std::string &text, std::string *error) {
 bool OkSkeleton::save(const std::string &path, std::string *error) const {
   // load() refuses a document without bones, so save() never writes one.
   if (bones.empty()) {
-    okSetError(error, "skeleton has no bones");
+    okSetError(error, path + ": Skeleton has no bones");
     return false;
   }
   return okWriteTextFile(path, toJson(), error);
