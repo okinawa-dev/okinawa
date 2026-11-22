@@ -63,6 +63,11 @@ It also applies a **vertical nudge** while the `moveUp` / `moveDown` state keys
 (E / Q) are held: straight up/down at the walk speed, for altitude fix-ups
 (e.g. climbing back above the terrain after a bad teleport).
 
+Both controllers move the object by **world** steps (`moveInWorld`) and the
+ground controller turns it with a world facing (`setWorldRotation`): the frame
+they work from is a world one, so an object attached to a moved or turned
+parent goes where the input says, not turned by its parent.
+
 **`OkPanController`** — mouse-pan controller for overhead views: the mouse alone
 moves the controlled object on the ground plane (no keys), reading the per-frame
 `panX`/`panY` pixel deltas from the input state (fed only while the cursor is
@@ -76,7 +81,9 @@ back for gameplay views.
 
 Camera behaviours are `OkCamera` subclasses. `OkCamera` has three virtuals:
 `updateForTarget(target, dt)` (reposition for what it observes; base does
-nothing), `look(yawDeg, pitchDeg)` (base: free-fly rotate, pitch clamped) and
+nothing), `look(yawDeg, pitchDeg)` (base: free-fly rotate in world angles,
+pitch clamped, roll kept; ignored with a warning on a camera placed by a local
+matrix) and
 `zoom(delta)` (mouse-wheel notches; base ignores it). The wheel is routed to the
 current camera via `OkCore::applyZoom`. Agents set the camera absolutely (incl.
 distance) with the single MCP `view` tool instead. `viewDistance()` reports how
@@ -119,6 +126,9 @@ viewer for solid models does and what a person expects.
 | `void panAcrossView(float dxPixels, float dyPixels)` | Slide across the view. |
 | `bool orbitAbout(const OkPoint &pivot, float yawDeg, float pitchDeg)` | Swing round a point, rigidly (see below); `false` when refused for coming too close or too near level. |
 | `float viewDistance() const` | Height above the scene's ground, so the rest of the engine scales with it. |
+
+Every gesture is a world move (`setWorldPosition`): the camera may hang from
+a parent, and the step, the pivot and the ground height are all world values.
 
 It holds the arithmetic and none of the policy. Which button does what, whether
 the pointer is captured, and where a pivot comes from stay with the caller —

@@ -14,9 +14,14 @@ Every drawable inherits these:
 
 | Method | Purpose |
 | --- | --- |
+| `OkPoint getPosition() const` | Where it is, in world coordinates. |
 | `void setPosition(float x, float y, float z)` | Set the local position. |
-| `void move(float dx, float dy, float dz)` | Translate by a delta. |
-| `void setRotation(float x, float y, float z)` | Set Euler rotation (radians). |
+| `void setWorldPosition(const OkPoint &p)` | Set it so that `getPosition()` is `p`; unparented, `setPosition`. |
+| `void move(float dx, float dy, float dz)` | Translate by a local delta (the parent's axes and scale). |
+| `void moveInWorld(float dx, float dy, float dz)` | Translate by a world delta; unparented, `move`. |
+| `OkRotation getRotation() const` | How it is turned, in world coordinates. |
+| `void setRotation(float x, float y, float z)` | Set the local Euler rotation (radians). |
+| `void setWorldRotation(const OkRotation &r)` | Set it so that `getRotation()` is `r`; unparented, `setRotation`. |
 | `void rotate(float dx, float dy, float dz)` | Rotate by a delta (radians). |
 | `void setScaling(float x, float y, float z)` | Set the scale. |
 | `void attachTo(OkObject *parent)` | Parent this object (transforms compose). |
@@ -695,7 +700,10 @@ where it was from every angle.
 
 `setPosition()` keeps meaning "the anchor": the offset is applied on top
 of it each frame and never accumulates, and moving the billboard from
-outside re-anchors it automatically.
+outside re-anchors it automatically. The anchor is local, so under a
+parent it rides along with it (a parent moving is not a re-anchor); the
+offset and the facing are worked in the world, so a billboard on a turned
+parent still faces the camera.
 
 Its limit: it only resolves intersections with geometry nearer to the
 anchor than the offset. For sprites that must blend against arbitrary

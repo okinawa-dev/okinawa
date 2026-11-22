@@ -125,7 +125,9 @@ Skinning runs in the engine's own vertex stages (`world.vert.glsl` and
 locations 8 and 9 and sends `skinMatrices[]` around its draw, so a skinned
 item is lit, textured, tinted, previewed and shadowed like any other.
 `skinPositions` works the same sum out on the CPU, for measuring a posed mesh
-without drawing it. The bounding sphere is the bind pose's.
+without drawing it (`skinPoint` for one vertex). Both round a joint to the
+nearest bone and clamp it into range, the CPU to the matrices it is given, so
+the two never disagree about a vertex. The bounding sphere is the bind pose's.
 
 For a tool that reads the mesh back without a copy of its own, an item
 exposes what it stores: `getVertexData()` (eight floats a vertex,
@@ -163,6 +165,22 @@ own position and angles, unchanged. The rotation of a matrix with shear (a
 non-uniform scale under a turned parent) is the nearest pure rotation, and a
 mirror is dropped: Euler angles cannot hold either.
 
-`setPosition` and `setRotation` stay local. A camera's `look()` works its
-yaw and pitch out in the world and takes them back through its parent's
-rotation, so a camera on a turned rig turns the way the mouse says.
+`setPosition`, `setRotation` and `move` stay local. Their world
+counterparts take a world value back through the parent:
+`setWorldPosition` through the inverse of the parent's whole transform,
+`setWorldRotation` through the parent's world rotation, and
+`moveInWorld(dx, dy, dz)` moves `getPosition()` by exactly that much.
+Unparented, each is its local twin, to the bit. `setWorldRotation` is exact
+under a chain scaled alike on every axis; under an uneven scale the drawn
+axes are sheared and only approximately the ones asked for. On an object
+placed by its own matrix they set the values the matrix hides, as the local
+setters do.
+
+What reads a world value and writes one back uses them: a camera's
+`look()` (yaw and pitch worked in the world, roll kept), the inspection
+camera's zoom, pan, orbit and view distance, the spectator camera's flight,
+the ground and pan controllers' steps and facing, a billboard's facing and
+camera offset, and the MCP `view` tool's `x`, `y`, `z`. So a camera on a
+turned rig turns the way the mouse says, and a view passed back to `view`
+is the same view. `look()` on a camera placed by a local matrix logs a
+warning and does nothing: its angles are not read.
