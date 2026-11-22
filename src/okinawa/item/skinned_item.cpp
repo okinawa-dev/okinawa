@@ -175,7 +175,9 @@ bool OkSkinnedItem::setPose(const OkPose &newPose) {
 void OkSkinnedItem::updateSkinMatrices() {
   if (!skeleton.worldTransforms(pose, &boneWorld) ||
       boneWorld.size() != inverseBind.size()) {
+    // Nothing from a failed pose is left to place props by.
     skinMatrices.clear();
+    boneWorld.clear();
     return;
   }
   skinMatrices.assign(boneWorld.size(), glm::mat4(1.0f));
@@ -342,16 +344,30 @@ bool OkSkinnedItem::attachToBone(OkObject *object, const std::string &bone,
 }
 
 void OkSkinnedItem::detachFromBone(OkObject *object) {
+  std::vector<BoneAttachment> alive;
   for (size_t i = 0; i < attachments.size(); i++) {
+    // Only pointers are compared: a deleted object is never touched.
+    if (!isOwnChild(attachments[i].object)) {
+      continue;
+    }
     if (attachments[i].object == object) {
-      attachments.erase(attachments.begin() + static_cast<long>(i));
-      if (isOwnChild(object)) {
-        object->clearLocalMatrix();
-        object->detachFromParent();
-      }
-      return;
+      object->clearLocalMatrix();
+      object->detachFromParent();
+      continue;
+    }
+    alive.push_back(attachments[i]);
+  }
+  attachments = alive;
+}
+
+int OkSkinnedItem::getBoneAttachmentCount() const {
+  int count = 0;
+  for (size_t i = 0; i < attachments.size(); i++) {
+    if (isOwnChild(attachments[i].object)) {
+      count++;
     }
   }
+  return count;
 }
 
 void OkSkinnedItem::placeAttachments() {

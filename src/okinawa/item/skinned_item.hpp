@@ -110,11 +110,18 @@ public:
    * @return false for a null object or a bone the skeleton does not have.
    */
   bool attachToBone(OkObject *object, const std::string &bone, bool keepScale);
-  /** @brief Take an object off its bone and off this item. */
+  /**
+   * @brief Take an object off its bone and off this item.
+   *
+   * The object goes back to being placed by its own position, rotation
+   * and scale, the ones it had before it was attached: any local matrix
+   * it carries is dropped, including one the caller set before
+   * attaching (attachToBone overwrote it). Entries for objects already
+   * deleted or re-parented are forgotten too.
+   */
   void detachFromBone(OkObject *object);
-  int  getBoneAttachmentCount() const {
-    return static_cast<int>(attachments.size());
-  }
+  /** @brief Objects hanging from bones, not counting deleted ones. */
+  int getBoneAttachmentCount() const;
 
   long getVertexCount() const {
     return numVertices / VERTEX_STRIDE;

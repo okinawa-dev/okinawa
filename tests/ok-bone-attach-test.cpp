@@ -1,4 +1,5 @@
 // tests/ok-bone-attach-test.cpp
+#include "okinawa/core/camera.hpp"
 #include "okinawa/importers/gltf.hpp"
 #include "okinawa/item/item.hpp"
 #include "okinawa/item/skinned_item.hpp"
@@ -141,6 +142,115 @@ TEST_CASE("A prop deleted or detached is forgotten", "[bone-attach]") {
   REQUIRE_FALSE(kept->hasLocalMatrix());
   // Posing touches neither.
   REQUIRE(rig->setPose(rig->getSkeleton().restPose()));
+  REQUIRE(rig->getBoneAttachmentCount() == 0);
+  delete kept;
+  delete result.item;
+  testRemoveDir(dir);
+}
+
+TEST_CASE("Children of a prop on a bone sit where they are drawn",
+          "[bone-attach]") {
+  TestGLFWContext        context;
+  std::string            dir = testFreshDir("bone-attach-grandchild");
+  OkGltfImporter::Result result;
+  OkSkinnedItem         *rig   = imported(testTPoseRig(), dir, &result);
+  OkItem                *sword = prop("sword");
+  OkItem                *gem   = prop("gem");
+  REQUIRE(rig->attachToBone(sword, "handslot.r", false));
+  sword->attach(gem);
+  gem->setPosition(0.0f, 0.0f, 1.0f);
+
+  OkPose pose = rig->getSkeleton().restPose();
+  pose.rotations[static_cast<size_t>(rig->getSkeleton().findBone("hand.r"))] =
+      glm::angleAxis(HALF_PI, glm::vec3(0.0f, 1.0f, 0.0f));
+  REQUIRE(rig->setPose(pose));
+  // A quarter turn about Y takes the sword's z axis to +x.
+  OkPoint at = gem->getPosition();
+  REQUIRE_THAT(at.x(), WithinAbs(origin(*gem).x, CLOSE));
+  REQUIRE_THAT(at.x(), WithinAbs(1.5f, CLOSE));
+  REQUIRE_THAT(at.y(), WithinAbs(0.9f, CLOSE));
+  REQUIRE_THAT(at.z(), WithinAbs(0.0f, CLOSE));
+  delete gem;
+  delete sword;
+  delete result.item;
+  testRemoveDir(dir);
+}
+
+TEST_CASE("A camera hung from a bone looks along the bone", "[bone-attach]") {
+  TestGLFWContext        context;
+  std::string            dir = testFreshDir("bone-attach-camera");
+  OkGltfImporter::Result result;
+  OkSkinnedItem         *rig    = imported(testTPoseRig(), dir, &result);
+  OkCamera              *camera = new OkCamera("eye", 64, 64);
+  camera->setPerspective(45.0f, 0.1f, 100.0f);
+  REQUIRE(rig->attachToBone(camera, "handslot.r", false));
+
+  OkPose pose = rig->getSkeleton().restPose();
+  pose.rotations[static_cast<size_t>(rig->getSkeleton().findBone("hand.r"))] =
+      glm::angleAxis(HALF_PI, glm::vec3(0.0f, 1.0f, 0.0f));
+  REQUIRE(rig->setPose(pose));
+  // Forward is -z; a quarter turn about Y takes it to -x.
+  OkPoint forward = camera->getRotation().getForwardVector();
+  REQUIRE_THAT(forward.x(), WithinAbs(-1.0f, CLOSE));
+  REQUIRE_THAT(forward.y(), WithinAbs(0.0f, CLOSE));
+  REQUIRE_THAT(forward.z(), WithinAbs(0.0f, CLOSE));
+  // The eye sits at the slot, and a point ahead of it is straight ahead.
+  glm::vec4 eye = camera->getView() * glm::vec4(0.5f, 0.9f, 0.0f, 1.0f);
+  REQUIRE_THAT(glm::length(glm::vec3(eye)), WithinAbs(0.0f, CLOSE));
+  glm::vec4 ahead = camera->getView() * glm::vec4(-0.5f, 0.9f, 0.0f, 1.0f);
+  REQUIRE_THAT(ahead.x, WithinAbs(0.0f, CLOSE));
+  REQUIRE_THAT(ahead.y, WithinAbs(0.0f, CLOSE));
+  REQUIRE_THAT(ahead.z, WithinAbs(-1.0f, CLOSE));
+  delete camera;
+  delete result.item;
+  testRemoveDir(dir);
+}
+
+TEST_CASE("Placing a camera by a matrix updates its view at once",
+          "[bone-attach]") {
+  OkCamera *camera = new OkCamera("eye", 64, 64);
+  camera->setPerspective(45.0f, 0.1f, 100.0f);
+  camera->updateTransform();
+  camera->setLocalMatrix(
+      glm::translate(glm::mat4(1.0f), glm::vec3(1.0f, 2.0f, 3.0f)));
+  glm::vec4 eye = camera->getView() * glm::vec4(1.0f, 2.0f, 3.0f, 1.0f);
+  REQUIRE_THAT(glm::length(glm::vec3(eye)), WithinAbs(0.0f, CLOSE));
+  camera->clearLocalMatrix();
+  glm::vec4 origin0 = camera->getView() * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+  REQUIRE_THAT(glm::length(glm::vec3(origin0)), WithinAbs(0.0f, CLOSE));
+  delete camera;
+}
+
+TEST_CASE("Deleting the rig leaves a prop on its bone standing on its own",
+          "[bone-attach]") {
+  TestGLFWContext        context;
+  std::string            dir = testFreshDir("bone-attach-rig-gone");
+  OkGltfImporter::Result result;
+  OkSkinnedItem         *rig   = imported(testTPoseRig(), dir, &result);
+  OkItem                *sword = prop("sword");
+  sword->setPosition(0.0f, 0.0f, 4.0f);
+  REQUIRE(rig->attachToBone(sword, "handslot.r", false));
+  delete result.item;
+  REQUIRE(sword->getParent() == nullptr);
+  REQUIRE_FALSE(sword->hasLocalMatrix());
+  REQUIRE_THAT(origin(*sword).z, WithinAbs(4.0f, CLOSE));
+  delete sword;
+  testRemoveDir(dir);
+}
+
+TEST_CASE("A stale prop is not counted, and detaching another prunes it",
+          "[bone-attach]") {
+  TestGLFWContext        context;
+  std::string            dir = testFreshDir("bone-attach-stale");
+  OkGltfImporter::Result result;
+  OkSkinnedItem         *rig  = imported(testTPoseRig(), dir, &result);
+  OkItem                *gone = prop("gone");
+  OkItem                *kept = prop("kept");
+  REQUIRE(rig->attachToBone(gone, "hand.r", false));
+  REQUIRE(rig->attachToBone(kept, "hand.r", false));
+  delete gone;
+  REQUIRE(rig->getBoneAttachmentCount() == 1);
+  rig->detachFromBone(kept);
   REQUIRE(rig->getBoneAttachmentCount() == 0);
   delete kept;
   delete result.item;

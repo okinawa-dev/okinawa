@@ -4,13 +4,59 @@
 #include "math/point.hpp"
 #include "math/rotation.hpp"
 #include <array>
+#include <cmath>
 #include <glm/ext/matrix_float4x4.hpp>
 #include <glm/ext/matrix_transform.hpp>
 #include <glm/ext/vector_float3.hpp>
 #include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <string>
 #include <vector>
+
+namespace {
+
+  // Below this a column has no direction to keep.
+  const float OBJECT_NEARLY_ZERO = 1e-8f;
+
+  /**
+   * @brief The rotation a transform matrix draws with, as OkRotation's
+   *        Euler angles.
+   *
+   * Scale is taken out of the columns and what is left is made a clean
+   * rotation through a quaternion (a mirrored matrix loses its mirror:
+   * Euler angles cannot hold one). The angles are read the way
+   * OkRotation::combine reads them.
+   */
+  OkRotation rotationOfMatrix(const glm::mat4 &matrix) {
+    glm::mat3 basis(1.0f);
+    for (int axis = 0; axis < 3; axis++) {
+      glm::vec3 column(matrix[axis]);
+      float     length = glm::length(column);
+      if (length > OBJECT_NEARLY_ZERO) {
+        basis[axis] = column / length;
+      }
+    }
+    if (glm::determinant(basis) < 0.0f) {
+      basis[0] = -basis[0];
+    }
+    glm::mat3 clean   = glm::mat3_cast(glm::normalize(glm::quat_cast(basis)));
+    glm::vec3 forward = glm::normalize(clean[2]);
+    glm::vec3 up      = glm::normalize(clean[1]);
+
+    float     pitch    = -std::asin(glm::clamp(forward.y, -1.0f, 1.0f));
+    float     yaw      = std::atan2(forward.x, forward.z);
+    float     cp       = std::cos(pitch);
+    float     sp       = std::sin(pitch);
+    float     cy       = std::cos(yaw);
+    float     sy       = std::sin(yaw);
+    glm::vec3 noRollUp = glm::normalize(glm::vec3(-sy * sp, cp, -cy * sp));
+    glm::vec3 right    = glm::cross(noRollUp, forward);
+    float     roll = std::atan2(glm::dot(up, right), glm::dot(up, noRollUp));
+    return OkRotation(pitch, yaw, roll);
+  }
+
+}  // namespace
 
 /**
  * @brief Constructor for the OkObject class.
@@ -63,7 +109,9 @@ OkObject::~OkObject() {
  * @return The world position of the object.
  */
 OkPoint OkObject::getPosition() const {
-  if (useLocalMatrix) {
+  // Below a node placed by a matrix the parents' Euler rotations no
+  // longer say where things are; the matrix chain does.
+  if (isPlacedByMatrix()) {
     return OkPoint(glm::vec3(getTransformMatrix()[3]));
   }
   if (_parent) {
@@ -119,6 +167,9 @@ void OkObject::move(float dx, float dy, float dz) {
  * @return The world rotation of the object.
  */
 OkRotation OkObject::getRotation() const {
+  if (isPlacedByMatrix()) {
+    return rotationOfMatrix(getTransformMatrix());
+  }
   if (_parent) {
     return _parent->getRotation().combine(rotation);
   }
@@ -274,11 +325,23 @@ glm::mat4 OkObject::getTransformMatrix() const {
 void OkObject::setLocalMatrix(const glm::mat4 &matrix) {
   localMatrixOverride = matrix;
   useLocalMatrix      = true;
+  // A camera rebuilds its view here, children follow.
+  updateTransform();
 }
 
 void OkObject::clearLocalMatrix() {
   useLocalMatrix      = false;
   localMatrixOverride = glm::mat4(1.0f);
+  updateTransform();
+}
+
+bool OkObject::isPlacedByMatrix() const {
+  for (const OkObject *node = this; node != nullptr; node = node->_parent) {
+    if (node->useLocalMatrix) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Final transform update that enforces hierarchy

@@ -199,15 +199,20 @@ public:
    *
    * For a placement that position, Euler rotation and scale cannot say
    * exactly: a bone's transform, a node read from a file. While set, the
-   * three are kept but not read; getPosition() reports where the matrix
-   * puts the object.
+   * three are kept but not read, and step()'s speed and rotation speed
+   * change them without moving the object; getPosition() and
+   * getRotation() report where the matrix puts it (and so do they for
+   * its descendants). The transform is updated at once: a camera's view
+   * follows without a step.
    */
   void setLocalMatrix(const glm::mat4 &matrix);
-  /** @brief Go back to position, rotation and scale. */
+  /** @brief Go back to position, rotation and scale, updated at once. */
   void clearLocalMatrix();
   bool hasLocalMatrix() const {
     return useLocalMatrix;
   }
+  /** @brief Whether this object or one of its ancestors has a matrix. */
+  bool isPlacedByMatrix() const;
 
   // Final transform update that enforces hierarchy
   virtual void updateTransform() final;
