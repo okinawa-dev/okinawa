@@ -121,6 +121,9 @@ xmake run okinawa_test
 
 # Or through xmake's test runner
 xmake test
+
+# A quick run that leaves out the deliberately slow cases (tagged [slow])
+xmake run okinawa_test "~[slow]"
 ```
 
 To generate a code coverage report:
