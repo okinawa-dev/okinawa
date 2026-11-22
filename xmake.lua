@@ -122,8 +122,10 @@ target("okinawa_test")
     -- The same MCP choice as the library, so a forced --mcp in a release
     -- mode compiles the server tests too instead of leaving them out.
     add_options("mcp", "no-mcp")
-    -- Tests read data files by project-relative paths (e.g. tests/test-file.txt).
-    set_rundir("$(projectdir)")
+    -- Tests read data files by paths relative to the engine's root (e.g.
+    -- tests/test-file.txt): the folder of this file, not $(projectdir), so
+    -- they pass too when the engine is a subproject of another project.
+    set_rundir(os.scriptdir())
     add_tests("default")
 
 -- The documentation-site generator is a separate, standalone xmake project at
