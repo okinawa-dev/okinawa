@@ -19,6 +19,8 @@ uniform int   bands;         // how many steps the light is cut into
 uniform int   outlineOn;
 uniform vec3  outlineColor;
 uniform float depthEdge;     // a step in depth beyond this is an edge
+uniform int   outlineIndex;  // palette colour kept for the outline, -1 none
+uniform int   thinKeepsColor;  // 1: a pixel empty on both sides is lit
 
 const int    MAX_PALETTE = 64;  // OkPalette::MAX_COLORS
 uniform vec3 palette[MAX_PALETTE];
@@ -50,7 +52,8 @@ bool edgeAgainst(ivec2 q, ivec2 size, float id, float depth) {
   return depth - qdepth > depthEdge;  // a fold of the same object
 }
 
-vec3 quantize(vec3 c) {
+// The nearest palette colour to c, leaving out index `skip` (-1 none).
+vec3 quantize(vec3 c, int skip) {
   if (paletteSize <= 0) {
     return c;
   }
@@ -59,6 +62,9 @@ vec3 quantize(vec3 c) {
   for (int i = 0; i < MAX_PALETTE; i++) {
     if (i >= paletteSize) {
       break;
+    }
+    if (i == skip) {
+      continue;
     }
     vec3  d    = c - palette[i];
     float dist = dot(d, d);
@@ -79,12 +85,18 @@ void main() {
   }
   float id    = texelFetch(normalIdTex, p, 0).a;
   float depth = texelFetch(depthTex, p, 0).r;
-  if (outlineOn == 1 &&
+  // Nothing on both sides, one way or the other: a feature one pixel
+  // wide, all silhouette.
+  bool thin = (!coveredAt(p + ivec2(1, 0), size) &&
+               !coveredAt(p + ivec2(-1, 0), size)) ||
+              (!coveredAt(p + ivec2(0, 1), size) &&
+               !coveredAt(p + ivec2(0, -1), size));
+  if (outlineOn == 1 && !(thin && thinKeepsColor == 1) &&
       (edgeAgainst(p + ivec2(1, 0), size, id, depth) ||
        edgeAgainst(p + ivec2(-1, 0), size, id, depth) ||
        edgeAgainst(p + ivec2(0, 1), size, id, depth) ||
        edgeAgainst(p + ivec2(0, -1), size, id, depth))) {
-    FragColor = vec4(quantize(outlineColor), 1.0);
+    FragColor = vec4(quantize(outlineColor, -1), 1.0);
     return;
   }
   vec3  albedo  = texelFetch(albedoTex, p, 0).rgb;
@@ -96,5 +108,5 @@ void main() {
     shade       = level / float(bands - 1);
   }
   vec3 light = vec3(ambient) + (1.0 - ambient) * shade * keyColor;
-  FragColor  = vec4(quantize(albedo * light), 1.0);
+  FragColor  = vec4(quantize(albedo * light, outlineIndex), 1.0);
 }

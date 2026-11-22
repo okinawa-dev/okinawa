@@ -52,6 +52,15 @@ public:
     bool outline;
     /// Outline in the palette's darkest colour when there is a palette.
     bool outlineFromPalette;
+    /// Keep that darkest colour for the outline alone: the fill snaps to
+    /// the nearest of the others, so a dark model does not merge with
+    /// its line. Only with outline and outlineFromPalette, and a palette
+    /// of two colours or more.
+    bool reserveOutline;
+    /// A pixel with nothing on both sides of it, left and right or above
+    /// and below (a cape seen edge on), is lit like the inside instead of
+    /// drawn as outline, so thin features do not turn into dark streaks.
+    bool thinKeepsColor;
     /// The outline colour otherwise; with a palette it is snapped to
     /// the nearest palette colour like every other pixel.
     std::array<float, 3> outlineColor;

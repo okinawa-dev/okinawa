@@ -181,3 +181,73 @@ TEST_CASE("The outline is the palette's darkest colour by default",
   settings.outlineFromPalette = false;
   REQUIRE(OkPixelPass::outlineColorFor(settings) == settings.outlineColor);
 }
+
+TEST_CASE("A reserved outline colour is kept off the fill", "[pixel-outline]") {
+  TestGLFWContext context;
+  OkConfig::setBool("graphics.textures", true);
+  // Covers pixels 2..5 both ways, nearest the palette's black.
+  OkItem *square = quadItem("square", -0.5f, -0.5f, 0.5f, 0.5f, -1.0f);
+  square->setFillColor(0.1f, 0.1f, 0.1f);
+  std::vector<OkObject *> objects(1, square);
+
+  OkPixelPass::Settings settings = blueOutline();
+  settings.outlineFromPalette    = true;
+  settings.palette.addColor(1.0f, 1.0f, 1.0f);
+  settings.palette.addColor(0.0f, 0.0f, 0.0f);  // the darkest
+  settings.palette.addColor(0.5f, 0.5f, 0.5f);
+
+  // Off by default: the fill merges with the outline.
+  REQUIRE_FALSE(settings.reserveOutline);
+  std::vector<unsigned char> rgba = draw(settings, objects);
+  size_t                     in   = (static_cast<size_t>(3) * SIDE + 3) * 4;
+  REQUIRE(rgba[in] == 0);
+  REQUIRE(rgba[in + 3] == 255);
+
+  settings.reserveOutline = true;
+  rgba                    = draw(settings, objects);
+  for (int y = 2; y <= 5; y++) {
+    for (int x = 2; x <= 5; x++) {
+      size_t i    = (static_cast<size_t>(y) * SIDE + x) * 4;
+      bool   edge = x == 2 || x == 5 || y == 2 || y == 5;
+      REQUIRE(rgba[i + 3] == 255);
+      REQUIRE(rgba[i] == (edge ? 0 : 128));
+      REQUIRE(rgba[i + 1] == (edge ? 0 : 128));
+    }
+  }
+  delete square;
+}
+
+TEST_CASE("A one pixel wide feature can keep its colour", "[pixel-outline]") {
+  TestGLFWContext context;
+  OkConfig::setBool("graphics.textures", true);
+  // Column 3 only, rows 2..5.
+  OkItem *thin = quadItem("thin", -0.25f, -0.5f, 0.0f, 0.5f, -1.0f);
+  // Columns 2..4, rows 2..5.
+  OkItem *wide = quadItem("wide", -0.5f, -0.5f, 0.25f, 0.5f, -1.0f);
+  std::vector<OkObject *> thinOnly(1, thin);
+  std::vector<OkObject *> wideOnly(1, wide);
+
+  OkPixelPass::Settings settings = blueOutline();
+  REQUIRE_FALSE(settings.thinKeepsColor);
+  std::vector<unsigned char> rgba = draw(settings, thinOnly);
+  for (int y = 2; y <= 5; y++) {
+    REQUIRE(isOutline(rgba, 3, y));
+  }
+
+  settings.thinKeepsColor = true;
+  rgba                    = draw(settings, thinOnly);
+  for (int y = 2; y <= 5; y++) {
+    REQUIRE(isRed(rgba, 3, y));
+  }
+  REQUIRE(isEmpty(rgba, 2, 3));
+  REQUIRE(isEmpty(rgba, 4, 3));
+
+  rgba = draw(settings, wideOnly);
+  REQUIRE(isOutline(rgba, 2, 3));
+  REQUIRE(isOutline(rgba, 4, 3));
+  REQUIRE(isRed(rgba, 3, 3));
+  REQUIRE(isOutline(rgba, 3, 2));
+  REQUIRE(isOutline(rgba, 3, 5));
+  delete thin;
+  delete wide;
+}

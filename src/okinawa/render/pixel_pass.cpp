@@ -86,6 +86,8 @@ OkPixelPass::Settings::Settings() {
   bands              = DEFAULT_BANDS;
   outline            = true;
   outlineFromPalette = true;
+  reserveOutline     = false;
+  thinKeepsColor     = false;
   outlineColor[0]    = DEFAULT_OUTLINE_R;
   outlineColor[1]    = DEFAULT_OUTLINE_G;
   outlineColor[2]    = DEFAULT_OUTLINE_B;
@@ -403,6 +405,13 @@ bool OkPixelPass::render(OkRenderTarget &target, const float *viewMatrix,
     colors.push_back(c[2]);
   }
   setInt(resolveProgram, "paletteSize", paletteSize);
+  int outlineIndex = -1;
+  if (settings.outline && settings.outlineFromPalette &&
+      settings.reserveOutline && paletteSize > 1) {
+    outlineIndex = settings.palette.darkest();
+  }
+  setInt(resolveProgram, "outlineIndex", outlineIndex);
+  setInt(resolveProgram, "thinKeepsColor", settings.thinKeepsColor ? 1 : 0);
   GLint paletteLoc = glGetUniformLocation(resolveProgram, "palette");
   if (paletteLoc != -1 && paletteSize > 0) {
     glUniform3fv(paletteLoc, paletteSize, colors.data());

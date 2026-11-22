@@ -72,6 +72,8 @@ preview.
 | `bands` | 3 | Steps the light is cut into; 1 is flat. |
 | `outline` | on | The 1 px outline. |
 | `outlineFromPalette` | on | Outline in the palette's darkest colour. |
+| `reserveOutline` | off | Keep the palette's darkest colour for the outline alone (see below). |
+| `thinKeepsColor` | off | A pixel with nothing on both sides is lit, not outline (see below). |
 | `outlineColor` | `(0.08, 0.06, 0.10)` | The outline colour otherwise (snapped to the palette when there is one). |
 | `depthEdge` | 0.1 | A step in depth (world units) that is an edge. |
 | `palette` | empty | Colours allowed; empty keeps every colour. |
@@ -95,6 +97,18 @@ belongs to the same object and is nearer by more than `depthEdge`. The line
 lands on the far side of every edge, so the nearer shape keeps all its
 pixels. Objects are told apart by their place in the list given to `render`
 (up to 255; an object's children share its id).
+
+Two switches, both off by default, help with dark or thin models:
+
+- `reserveOutline`: with `outline` and `outlineFromPalette` on and a
+  palette of two colours or more, the darkest colour is kept for the
+  outline and the fill snaps to the nearest of the others. Without it a
+  dark surface can land on the outline's own colour and merge with it.
+- `thinKeepsColor`: a covered pixel whose neighbours are both empty, left
+  and right or above and below, is a feature one pixel wide (a cape seen
+  edge on). It is all silhouette, so it would be drawn entirely as
+  outline, a dark streak; with this on it is lit like the inside. Edges
+  against other objects or folds are not drawn on such pixels either.
 
 ## Palettes
 
