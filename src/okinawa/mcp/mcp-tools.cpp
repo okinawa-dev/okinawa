@@ -767,13 +767,32 @@ namespace {
 
   const double MAX_WAIT_SECONDS = 3600.0;
 
-  // NaN and negative waits are no wait; long ones stop at an hour.
+  // A negative wait has no limit.
+  bool unbounded(double seconds) {
+    return seconds < 0.0;
+  }
+
+  // NaN is no wait; long waits stop at an hour. Negative ones are
+  // unbounded and never reach here.
   std::chrono::milliseconds toMs(double seconds) {
     if (!(seconds > 0.0)) {
       return std::chrono::milliseconds(0);
     }
     seconds = std::min(seconds, MAX_WAIT_SECONDS);
     return std::chrono::milliseconds(static_cast<long>(seconds * 1000.0));
+  }
+
+  // Waits on `cv` until `done` holds, at most `seconds` (negative: with
+  // no limit). Whoever ends the wait early (setLoopActive(false), a drain)
+  // must make `done` true, so an unbounded wait cannot be left hanging.
+  template <typename Predicate>
+  void waitFor(std::condition_variable &cv, std::unique_lock<std::mutex> &lock,
+               double seconds, Predicate done) {
+    if (unbounded(seconds)) {
+      cv.wait(lock, done);
+    } else {
+      cv.wait_for(lock, toMs(seconds), done);
+    }
   }
 
   LoopMode loopMode() {
@@ -901,7 +920,7 @@ bool OkMcp::runOnLoop(const std::function<void()> &work,
     return true;
   }
   std::unique_lock<std::mutex> lock(item->mutex);
-  item->changed.wait_for(lock, toMs(timeoutSeconds), [item] {
+  waitFor(item->changed, lock, timeoutSeconds, [item] {
     return item->state == LOOP_DONE || item->state == LOOP_CANCELLED;
   });
   if (item->state == LOOP_QUEUED) {
@@ -984,7 +1003,7 @@ bool OkMcp::waitFrames(int frames, double timeoutSeconds) {
   clock.waiters++;
   // Lock order here: the clock's mutex, then the loop's (loopIsActive).
   // Nothing takes them the other way round.
-  clock.drawn.wait_for(lock, toMs(timeoutSeconds), [&clock, target] {
+  waitFor(clock.drawn, lock, timeoutSeconds, [&clock, target] {
     return clock.count >= target || !loopIsActive();
   });
   clock.waiters--;

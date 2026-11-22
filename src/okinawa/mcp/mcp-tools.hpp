@@ -155,8 +155,9 @@ public:
   // once, because nothing will drain it and running it there would run it
   // on the wrong thread while the engine may be going away.
   //
-  // A call not started within timeoutSeconds (NaN or negative: none; at
-  // most an hour) is cancelled and never runs; the answer is then false,
+  // A call not started within timeoutSeconds (at most an hour; NaN: no
+  // wait at all; negative: no limit, until it starts or the loop stops)
+  // is cancelled and never runs; the answer is then false,
   // as it is when the loop stops first or has stopped. A call that started
   // is waited for to the end, and what it throws is rethrown here, as it
   // would be inline.
@@ -186,6 +187,7 @@ public:
   // when frames <= 0 or the loop was never activated. False at once on the
   // loop thread, which would wait for frames only it can draw, and when the
   // loop has stopped; false when it is turned off during the wait.
+  // timeoutSeconds is read as runOnLoop's: negative waits with no limit.
   static bool waitFrames(int frames, double timeoutSeconds);
 
   // The tools that need no HTTP: view_target, get_log, jobs, wait_frames.

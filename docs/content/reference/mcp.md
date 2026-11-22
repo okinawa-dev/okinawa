@@ -491,6 +491,10 @@ guarantee is the one that keeps a timeout from leaving work behind:
 runs**, and `runOnLoop` answers `false`; **a call that started is
 waited for to the end**, and what it throws is rethrown to the caller.
 So `false` always means the work did nothing, and it is safe to retry.
+A negative `timeoutSeconds` (`-1`) waits with no limit: the call is
+cancelled only if the loop stops first, which suits a job that must not
+give up while the main thread is busy for a long time. `NaN` does not
+wait at all, and a positive wait stops at an hour.
 It also answers `false` once the loop has stopped, as the application
 shuts down. The loop is the engine's, not the server's:
 `OkCore::initialize` activates it and every frame drains it, in every
@@ -517,7 +521,8 @@ OkMcpResult waitForExportTool(const OkMcpArgs &args) {   // REQUEST
 `OkMcp::waitFrames(frames, timeoutSeconds)` is the same idea for
 frames: from a REQUEST handler, it returns once that many frames have
 been drawn after the call (`false` on timeout, when the loop stops, or
-when asked on the loop thread, which could only wait for itself).
+when asked on the loop thread, which could only wait for itself). Its
+timeout reads like `runOnLoop`'s: negative waits with no limit.
 
 ### State of its own in get_state
 
