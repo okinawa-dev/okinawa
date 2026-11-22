@@ -67,6 +67,7 @@ end
 add_requires("catch2")              -- only used by the test target
 add_requires("cpp-httplib")         -- MCP server (header-only)
 add_requires("nlohmann_json")       -- MCP server (header-only)
+add_requires("cgltf v1.15")         -- glTF 2.0 reader (header-only, MIT), pinned
 
 -- =========================================================================
 -- Engine static library
@@ -94,6 +95,9 @@ target("okinawa")
     -- linked (harmless: only #included from inside that guard).
     add_options("mcp", "no-mcp")
     add_packages("cpp-httplib", "nlohmann_json")
+    -- glTF import (importers/gltf.cpp). Private: no public header
+    -- mentions a cgltf type, so consumers never see it.
+    add_packages("cgltf")
 
     -- macOS windowing/runtime frameworks required by GLFW, and the one
     -- Objective-C++ file in the engine: a window here carries no icon,
