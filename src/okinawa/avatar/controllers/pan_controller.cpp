@@ -58,5 +58,6 @@ void OkPanController::update(float dt, const OkInputState &input,
   float   scale = _speedPerPixel * distance;
   OkPoint step =
       rightGround * (input.panX * scale) + upGround * (input.panY * scale);
-  controlled.move(step.x(), 0.0f, step.z());
+  // A step along the camera's world axes: a world one.
+  controlled.moveInWorld(step.x(), 0.0f, step.z());
 }

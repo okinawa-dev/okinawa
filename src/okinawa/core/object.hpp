@@ -88,6 +88,14 @@ public:
    * matrix of its own the position is kept but not read, as setPosition.
    */
   void setWorldPosition(const OkPoint &worldPosition);
+  /**
+   * @brief Move the object by a distance measured in the WORLD: its
+   *        getPosition() goes by exactly this much.
+   *
+   * move() is local, along the parent's axes and at its scale.
+   * Unparented it is move.
+   */
+  void moveInWorld(float dx, float dy, float dz);
 
   void setDrawOriginAxis(bool drawAxis) {
     drawOriginAxis = drawAxis;

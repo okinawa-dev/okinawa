@@ -158,6 +158,14 @@ void OkObject::setWorldPosition(const OkPoint &worldPosition) {
   setPosition(local.x, local.y, local.z);
 }
 
+void OkObject::moveInWorld(float dx, float dy, float dz) {
+  if (_parent == nullptr) {
+    move(dx, dy, dz);
+    return;
+  }
+  setWorldPosition(getPosition() + OkPoint(dx, dy, dz));
+}
+
 void OkObject::setWorldRotation(const OkRotation &worldRotation) {
   if (_parent == nullptr) {
     setRotation(worldRotation);

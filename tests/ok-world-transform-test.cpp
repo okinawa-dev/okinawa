@@ -243,11 +243,24 @@ TEST_CASE("setWorldPosition and setWorldRotation land where asked",
     requireSameBasis(facing.getMatrix(), child.getTransformMatrix());
   }
 
+  SECTION("moveInWorld goes by a world distance") {
+    parent.setScaling(1.0f, 3.0f, 0.5f);
+    OkPoint before = child.getPosition();
+    child.moveInWorld(1.0f, -2.0f, 0.5f);
+    requireSameDirection(child.getPosition(),
+                         before.toVec3() + glm::vec3(1.0f, -2.0f, 0.5f));
+  }
+
   SECTION("unparented: the plain setters, exactly") {
     Node lone("lone");
     lone.setWorldPosition(where);
     lone.setWorldRotation(facing);
     REQUIRE(lone.getPosition() == where);
+    lone.moveInWorld(0.5f, 0.25f, -1.0f);
+    Node plain("plain");
+    plain.setPosition(where);
+    plain.move(0.5f, 0.25f, -1.0f);
+    REQUIRE(lone.getPosition() == plain.getPosition());
     REQUIRE(lone.getRotation() == facing);
   }
 

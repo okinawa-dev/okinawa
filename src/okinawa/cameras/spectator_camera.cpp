@@ -41,6 +41,7 @@ void OkSpectatorCamera::updateForTarget(const OkObject *target, float dt) {
   if (dir.magnitude() > kMinInputMagnitude) {
     dir          = dir.normalize();
     OkPoint step = dir * (_moveSpeed * (dt / kMsPerSecond));
-    move(step.x(), step.y(), step.z());
+    // Along the world axes it looks down: a world step.
+    moveInWorld(step.x(), step.y(), step.z());
   }
 }

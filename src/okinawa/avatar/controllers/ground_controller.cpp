@@ -76,15 +76,18 @@ void OkGroundController::update(float dt, const OkInputState &input,
 
   OkGroundMove move =
       computeGroundMove(input, frame, _moveSpeed, dt / kMsPerSecond);
+  // The frame is a world rotation, so the step and the facing worked
+  // from it are world ones: under a parent, written as local, they would
+  // be turned (and scaled) by it.
   if (move.moved) {
-    controlled.move(move.dx, 0.0f, move.dz);
-    controlled.setRotation(0.0f, move.facingYaw, 0.0f);
+    controlled.moveInWorld(move.dx, 0.0f, move.dz);
+    controlled.setWorldRotation(OkRotation(0.0f, move.facingYaw, 0.0f));
   }
 
   // Vertical nudge (held keys): straight up/down at the walk speed. Altitude
   // fix-ups -- e.g. climbing back above the terrain after a bad teleport.
   if (input.moveUp != input.moveDown) {
     float dy = _moveSpeed * (dt / kMsPerSecond);
-    controlled.move(0.0f, input.moveUp ? dy : -dy, 0.0f);
+    controlled.moveInWorld(0.0f, input.moveUp ? dy : -dy, 0.0f);
   }
 }
