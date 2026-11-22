@@ -208,27 +208,242 @@ namespace {
     }
   }
 
-  // Task 11 reads the skins.
-  void GltfBuilder::gatherJoints(const std::vector<const cgltf_node *> &nodes) {
-    (void)nodes;
+  /**
+   * @brief The joint a skin hangs from: its `skeleton` node when that is
+   *        one of its joints, otherwise the first joint with no joint of
+   *        the same skin above it. Null for a skin without joints.
+   */
+  const cgltf_node *GltfBuilder::rootJointOf(const cgltf_skin *skin,
+                                             size_t           *index) const {
+    std::set<const cgltf_node *> joints;
+    for (size_t k = 0; k < skin->joints_count; k++) {
+      joints.insert(skin->joints[k]);
+    }
+    for (size_t k = 0; k < skin->joints_count; k++) {
+      if (skin->skeleton != nullptr && skin->joints[k] == skin->skeleton) {
+        *index = k;
+        return skin->joints[k];
+      }
+    }
+    for (size_t k = 0; k < skin->joints_count; k++) {
+      bool topmost = true;
+      for (const cgltf_node *up         = skin->joints[k]->parent;
+           up != nullptr && topmost; up = up->parent) {
+        if (joints.count(up) > 0) {
+          topmost = false;
+        }
+      }
+      if (topmost) {
+        *index = k;
+        return skin->joints[k];
+      }
+    }
+    return nullptr;
   }
 
+  /**
+   * @brief Collect the joints of every skin a scene mesh uses, with their
+   *        inverse bind matrices taken to scene space.
+   *
+   * A skin's inverse bind matrices lead from the space its meshes'
+   * vertices are written in (their bind shape) to each joint, and
+   * exporters do not agree on that space: some write the vertices in
+   * the scene, others in the mesh node's own space (the Quaternius
+   * stand-in: Z up, a hundredth of a metre, so that nodeWorld(Root) *
+   * IBM(Root) is the mesh node's -90 degrees about X and scale 100).
+   *
+   * ASSUMPTION: the skin's root joint stands at its bind pose in the node
+   * tree. Then toScene = nodeWorld(root) * IBM(root) is where the bind
+   * shape stands in the scene; every inverse bind becomes
+   * IBM * inverse(toScene) (scene to joint) and the skin's vertices are
+   * carried into the scene by toScene (addPrimitive). A file whose root
+   * joint is posed away from its bind comes in moved by that pose.
+   *
+   * Skins over the same joints are one skeleton: a model split into
+   * parts (body, head, legs, feet) often carries a skin per part, all
+   * naming the same bones. A joint seen in two skins must have the same
+   * scene-space inverse bind matrix in both; a skin that disagrees cannot
+   * share the skeleton, and its meshes are skipped.
+   */
+  void GltfBuilder::gatherJoints(const std::vector<const cgltf_node *> &nodes) {
+    std::set<const cgltf_skin *> seen;
+    for (size_t i = 0; i < nodes.size(); i++) {
+      const cgltf_skin *skin = nodes[i]->skin;
+      if (nodes[i]->mesh == nullptr || skin == nullptr ||
+          seen.count(skin) > 0) {
+        continue;
+      }
+      seen.insert(skin);
+      std::string name = "skin " + std::to_string(cgltf_skin_index(data, skin));
+      std::vector<float> binds;
+      bool               hasBinds = skin->inverse_bind_matrices != nullptr;
+      if (hasBinds && (!readFloats(skin->inverse_bind_matrices, 16, &binds) ||
+                       binds.size() != skin->joints_count * 16)) {
+        note(name + ": its inverse bind matrices cannot be read, its "
+                    "meshes are skipped");
+        rejectedSkins.insert(skin);
+        continue;
+      }
+      size_t            rootIndex = 0;
+      const cgltf_node *root      = rootJointOf(skin, &rootIndex);
+      if (root == nullptr) {
+        note(name + ": no joints, its meshes are skipped");
+        rejectedSkins.insert(skin);
+        continue;
+      }
+      glm::mat4 rootInverseBind = hasBinds
+                                      ? glm::make_mat4(&binds[rootIndex * 16])
+                                      : glm::mat4(1.0f);  // glTF's default
+      glm::mat4 toScene         = nodeWorld(root) * rootInverseBind;
+      glm::mat4 fromScene       = glm::inverse(toScene);
+      std::vector<glm::mat4> sceneBinds;
+      for (size_t k = 0; k < skin->joints_count; k++) {
+        glm::mat4 local =
+            hasBinds ? glm::make_mat4(&binds[k * 16]) : glm::mat4(1.0f);
+        sceneBinds.push_back(local * fromScene);
+      }
+      std::string conflict = "";
+      for (size_t k = 0; k < skin->joints_count && conflict.empty(); k++) {
+        std::map<const cgltf_node *, glm::mat4>::const_iterator known =
+            jointBind.find(skin->joints[k]);
+        if (known != jointBind.end() &&
+            !sameMatrix(known->second, sceneBinds[k])) {
+          conflict = nameOr(skin->joints[k]->name, "?");
+        }
+      }
+      if (!conflict.empty()) {
+        note(name +
+             " disagrees with an earlier skin about the bind pose "
+             "of joint '" +
+             conflict + "': its meshes are skipped");
+        rejectedSkins.insert(skin);
+        continue;
+      }
+      skinToScene[skin] = toScene;
+      for (size_t k = 0; k < skin->joints_count; k++) {
+        if (jointBind.find(skin->joints[k]) == jointBind.end()) {
+          jointBind[skin->joints[k]] = sceneBinds[k];
+          jointOrder.push_back(skin->joints[k]);
+        }
+      }
+    }
+  }
+
+  /**
+   * @brief The skeleton: every joint, and every tip node under one, in
+   *        node-tree order so parents come first.
+   *
+   * A bone's rest transform is its BIND transform (from the inverse bind
+   * matrices), relative to its parent bone. Root bones take their whole
+   * bind transform, so whatever stood above the first joint -- an
+   * armature turned or scaled -- is inside them, and the skeleton's
+   * world is the scene's.
+   */
   bool GltfBuilder::buildSkeleton() {
-    return false;
+    for (size_t i = 0; i < data->nodes_count; i++) {
+      const cgltf_node *node = &data->nodes[i];
+      if (node->parent == nullptr && !visit(node, -1)) {
+        break;
+      }
+    }
+    int limit = OkSkinnedItem::MAX_BONES;
+    if (tooManyBones) {
+      out->error = "'" + path + "': the skeleton has more than " +
+                   std::to_string(limit) + " bones, more than the engine draws";
+      return false;
+    }
+    if (!out->error.empty()) {
+      return false;
+    }
+    for (size_t j = 0; j < jointOrder.size(); j++) {
+      if (boneOf.find(jointOrder[j]) == boneOf.end()) {
+        out->error = "'" + path + "': joint '" +
+                     nameOr(jointOrder[j]->name, "?") +
+                     "' is not in the node tree";
+        return false;
+      }
+    }
+    // The pose the nodes themselves stand in, as local transforms of the
+    // same bones.
+    out->nodePose.translations.clear();
+    out->nodePose.rotations.clear();
+    for (size_t b = 0; b < boneNodes.size(); b++) {
+      int       parent = skeleton.getBone(static_cast<int>(b)).parent;
+      glm::mat4 local  = nodeWorld(boneNodes[b]);
+      if (parent >= 0) {
+        local =
+            glm::inverse(nodeWorld(boneNodes[static_cast<size_t>(parent)])) *
+            local;
+      }
+      glm::vec3 t(0.0f);
+      glm::quat r = OkSkeleton::makeQuat(0.0f, 0.0f, 0.0f, 1.0f);
+      glm::vec3 s(1.0f);
+      OkSkeleton::decompose(local, &t, &r, &s);
+      out->nodePose.translations.push_back(t);
+      out->nodePose.rotations.push_back(r);
+    }
+    return true;
   }
 
   bool GltfBuilder::visit(const cgltf_node *node, int parentBone) {
-    (void)node;
-    (void)parentBone;
-    return false;
+    bool isJoint = jointBind.find(node) != jointBind.end();
+    // A tip: nothing but an end point under a joint (Head_end), which
+    // gives the last bone of a chain its direction.
+    bool isTip = !isJoint && parentBone >= 0 && node->mesh == nullptr &&
+                 node->children_count == 0 && node->parent != nullptr &&
+                 jointBind.find(node->parent) != jointBind.end();
+    int  here  = parentBone;
+    if (isJoint || isTip) {
+      here = addBoneFor(node, parentBone, isJoint);
+      if (here < 0) {
+        return false;
+      }
+    }
+    for (size_t c = 0; c < node->children_count; c++) {
+      if (!visit(node->children[c], here)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   int GltfBuilder::addBoneFor(const cgltf_node *node, int parentBone,
                               bool isJoint) {
-    (void)node;
-    (void)parentBone;
-    (void)isJoint;
-    return -1;
+    int limit = OkSkinnedItem::MAX_BONES;
+    if (static_cast<int>(boneNodes.size()) >= limit) {
+      tooManyBones = true;
+      return -1;
+    }
+    glm::mat4 bind(1.0f);
+    if (isJoint) {
+      bind = glm::inverse(jointBind.find(node)->second);
+    } else {
+      // Where the tip stands from its joint in the node tree, carried
+      // onto the joint's bind transform.
+      size_t up = static_cast<size_t>(parentBone);
+      bind      = bindWorld[up] * glm::inverse(nodeWorld(boneNodes[up])) *
+                  nodeWorld(node);
+    }
+    glm::mat4 local = bind;
+    if (parentBone >= 0) {
+      local = glm::inverse(bindWorld[static_cast<size_t>(parentBone)]) * bind;
+    }
+    glm::vec3 t(0.0f);
+    glm::quat r = OkSkeleton::makeQuat(0.0f, 0.0f, 0.0f, 1.0f);
+    glm::vec3 s(1.0f);
+    OkSkeleton::decompose(local, &t, &r, &s);
+    std::string name  = uniqueName(node);
+    int         index = skeleton.addBone(name, parentBone, t, r, s);
+    if (index < 0) {
+      out->error = "'" + path + "': bone '" + name + "' could not be added";
+      return -1;
+    }
+    boneOf[node] = index;
+    boneNodes.push_back(node);
+    bindWorld.push_back(bind);
+    inverseBind.push_back(isJoint ? jointBind.find(node)->second
+                                  : glm::inverse(bind));
+    return index;
   }
 
   int GltfBuilder::boneAbove(const cgltf_node *node) const {
@@ -666,6 +881,11 @@ namespace {
     std::string name = std::filesystem::path(path).stem().string();
     if (!jointOrder.empty()) {
       if (!buildSkeleton()) {
+        // Every failure below names its cause; this is the backstop for
+        // one that does not, so the caller is never left without a why.
+        if (out->error.empty()) {
+          out->error = "'" + path + "': the skeleton could not be built";
+        }
         return false;
       }
       skinnedItem = new OkSkinnedItem(name);
