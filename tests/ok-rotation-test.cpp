@@ -208,3 +208,49 @@ TEST_CASE("OkRotation combine operations", "[rotation]") {
     REQUIRE_THAT(forward.z(), WithinAbs(0.0f, 0.0001f));
   }
 }
+
+namespace {
+
+  bool sameMatrix(const glm::mat4 &a, const glm::mat4 &b) {
+    for (int c = 0; c < 4; c++) {
+      for (int r = 0; r < 4; r++) {
+        if (std::abs(a[c][r] - b[c][r]) > 1e-4f) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+}  // namespace
+
+TEST_CASE("OkRotation read back from its matrix draws the same", "[rotation]") {
+  const float pitches[7] = {-1.4f, -0.7f, 0.0f, 0.3f, 0.7f, 1.2f, 1.4f};
+  const float yaws[6]    = {-2.5f, -1.0f, 0.0f, 0.5f, 1.5f, 3.0f};
+  const float rolls[7]   = {-2.8f, -1.2f, 0.0f, 0.7f, 1.0f, 2.0f, 3.1f};
+  for (int p = 0; p < 7; p++) {
+    for (int y = 0; y < 6; y++) {
+      for (int r = 0; r < 7; r++) {
+        OkRotation original(pitches[p], yaws[y], rolls[r]);
+        OkRotation back = OkRotation::fromMatrix(original.getMatrix());
+        INFO("pitch " << pitches[p] << " yaw " << yaws[y] << " roll "
+                      << rolls[r]);
+        REQUIRE(sameMatrix(back.getMatrix(), original.getMatrix()));
+      }
+    }
+  }
+
+  SECTION("an orientation away from the poles keeps its angles") {
+    OkRotation back =
+        OkRotation::fromMatrix(OkRotation(0.3f, 0.5f, 0.7f).getMatrix());
+    REQUIRE_THAT(back.getPitch(), WithinAbs(0.3f, 1e-4f));
+    REQUIRE_THAT(back.getYaw(), WithinAbs(0.5f, 1e-4f));
+    REQUIRE_THAT(back.getRoll(), WithinAbs(0.7f, 1e-4f));
+  }
+  SECTION("combined with no rotation, a rotation is itself") {
+    OkRotation rolled(1.2f, -2.5f, 2.0f);
+    OkRotation combined = rolled.combine(OkRotation());
+    REQUIRE(sameMatrix(combined.getMatrix(), rolled.getMatrix()));
+    REQUIRE_THAT(combined.getRoll(), WithinAbs(2.0f, 1e-4f));
+  }
+}

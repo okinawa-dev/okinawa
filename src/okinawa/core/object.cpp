@@ -25,8 +25,8 @@ namespace {
    *
    * Scale is taken out of the columns and what is left is made a clean
    * rotation through a quaternion (a mirrored matrix loses its mirror:
-   * Euler angles cannot hold one). The angles are read the way
-   * OkRotation::combine reads them.
+   * Euler angles cannot hold one). The angles are read by
+   * OkRotation::fromMatrix, as OkRotation::combine reads them.
    */
   OkRotation rotationOfMatrix(const glm::mat4 &matrix) {
     glm::mat3 basis(1.0f);
@@ -40,20 +40,8 @@ namespace {
     if (glm::determinant(basis) < 0.0f) {
       basis[0] = -basis[0];
     }
-    glm::mat3 clean   = glm::mat3_cast(glm::normalize(glm::quat_cast(basis)));
-    glm::vec3 forward = glm::normalize(clean[2]);
-    glm::vec3 up      = glm::normalize(clean[1]);
-
-    float     pitch    = -std::asin(glm::clamp(forward.y, -1.0f, 1.0f));
-    float     yaw      = std::atan2(forward.x, forward.z);
-    float     cp       = std::cos(pitch);
-    float     sp       = std::sin(pitch);
-    float     cy       = std::cos(yaw);
-    float     sy       = std::sin(yaw);
-    glm::vec3 noRollUp = glm::normalize(glm::vec3(-sy * sp, cp, -cy * sp));
-    glm::vec3 right    = glm::cross(noRollUp, forward);
-    float     roll = std::atan2(glm::dot(up, right), glm::dot(up, noRollUp));
-    return OkRotation(pitch, yaw, roll);
+    glm::mat3 clean = glm::mat3_cast(glm::normalize(glm::quat_cast(basis)));
+    return OkRotation::fromMatrix(glm::mat4(clean));
   }
 
 }  // namespace

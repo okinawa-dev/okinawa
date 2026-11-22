@@ -41,6 +41,16 @@ public:
   OkPoint    transformPoint(const OkPoint &point) const;
   OkRotation combine(const OkRotation &other) const;
 
+  /**
+   * @brief The Euler angles a rotation matrix is drawn with.
+   *
+   * Reads forward (column 2) and up (column 1) of a pure rotation: no
+   * scale, no shear, no mirror. Straight up or down, where yaw and roll
+   * turn about the same axis, the angles are one of the many that draw
+   * that matrix.
+   */
+  static OkRotation fromMatrix(const glm::mat4 &rotation);
+
   // Operators
   OkRotation &operator=(const OkRotation &other) = default;
   bool        operator==(const OkRotation &other) const;

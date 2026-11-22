@@ -120,47 +120,30 @@ OkPoint OkRotation::transformPoint(const OkPoint &point) const {
  *       then applying the other rotation.
  */
 OkRotation OkRotation::combine(const OkRotation &other) const {
-  // Simply multiply the matrices
-  glm::mat4 combined = other.matrix * matrix;
+  // The matrices multiply; the angles are read back from the product.
+  return fromMatrix(other.matrix * matrix);
+}
 
-  // The combined rotation needs to be converted back to Euler angles
-  // This is a complex process because extracting Euler angles from a rotation
-  // matrix can have multiple solutions (gimbal lock issue)
+OkRotation OkRotation::fromMatrix(const glm::mat4 &rotation) {
+  glm::vec3 forward =
+      glm::normalize(glm::vec3(rotation[2][0], rotation[2][1], rotation[2][2]));
+  glm::vec3 up =
+      glm::normalize(glm::vec3(rotation[1][0], rotation[1][1], rotation[1][2]));
 
-  // For simplicity and consistency with our conventions, we'll extract the
-  // key vectors and compute angles from them
+  // Pitch and yaw from where forward points (column 2 is
+  // (sy * cp, -sp, cy * cp)).
+  float pitch = -std::asin(glm::clamp(forward.y, -1.0f, 1.0f));
+  float yaw   = std::atan2(forward.x, forward.z);
+  float cp    = std::cos(pitch);
+  float sp    = std::sin(pitch);
+  float cy    = std::cos(yaw);
+  float sy    = std::sin(yaw);
 
-  // Extract the main axes from the combined matrix
-  glm::vec3 forward(combined[2][0], combined[2][1], combined[2][2]);
-  glm::vec3 up(combined[1][0], combined[1][1], combined[1][2]);
-
-  // Normalize to ensure we have unit vectors
-  forward = glm::normalize(forward);
-  up      = glm::normalize(up);
-
-  // Calculate pitch from forward vector (elevation angle)
-  float pitch = -asin(forward.y);
-
-  // Calculate yaw from forward vector (azimuth angle)
-  float yaw = atan2(forward.x, forward.z);
-
-  // Calculate roll by finding the angle between the up vector and the expected
-  // up vector after applying pitch and yaw (but before roll)
-
-  // Create a rotation matrix for just pitch and yaw
-  float cp = cos(pitch);
-  float sp = sin(pitch);
-  float cy = cos(yaw);
-  float sy = sin(yaw);
-
-  // For no-roll orientation, the up vector would be:
-  glm::vec3 noRollUp(-sy * sp, cp, -cy * sp);
-  noRollUp = glm::normalize(noRollUp);
-
-  // Find the angle between the actual up and the no-roll up
-  // projected onto the plane perpendicular to forward
-  glm::vec3 right = glm::cross(noRollUp, forward);
-  float     roll  = atan2(glm::dot(up, right), glm::dot(up, noRollUp));
+  // Up with no roll is column 1 at roll 0; roll r turns it about
+  // forward into cos(r) * noRollUp + sin(r) * cross(forward, noRollUp).
+  glm::vec3 noRollUp = glm::normalize(glm::vec3(sy * sp, cp, cy * sp));
+  glm::vec3 right    = glm::cross(forward, noRollUp);
+  float     roll     = std::atan2(glm::dot(up, right), glm::dot(up, noRollUp));
 
   return OkRotation(pitch, yaw, roll);
 }

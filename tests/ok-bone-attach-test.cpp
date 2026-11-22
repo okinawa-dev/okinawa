@@ -256,3 +256,40 @@ TEST_CASE("A stale prop is not counted, and detaching another prunes it",
   delete result.item;
   testRemoveDir(dir);
 }
+
+TEST_CASE("An object placed by a rolled matrix reports its roll",
+          "[bone-attach]") {
+  OkItem    *parent = prop("parent");
+  OkItem    *child  = prop("child");
+  OkRotation rolled(0.3f, 0.5f, 0.7f);
+  parent->attach(child);
+  child->setLocalMatrix(rolled.getMatrix());
+  OkRotation reported = child->getRotation();
+  REQUIRE_THAT(reported.getPitch(), WithinAbs(0.3f, CLOSE));
+  REQUIRE_THAT(reported.getYaw(), WithinAbs(0.5f, CLOSE));
+  REQUIRE_THAT(reported.getRoll(), WithinAbs(0.7f, CLOSE));
+  delete child;
+  delete parent;
+}
+
+TEST_CASE("A prop on a rolled bone reports the roll it is drawn with",
+          "[bone-attach]") {
+  TestGLFWContext        context;
+  std::string            dir = testFreshDir("bone-attach-roll");
+  OkGltfImporter::Result result;
+  OkSkinnedItem         *rig   = imported(testTPoseRig(), dir, &result);
+  OkItem                *sword = prop("sword");
+  REQUIRE(rig->attachToBone(sword, "handslot.r", false));
+  OkPose pose = rig->getSkeleton().restPose();
+  pose.rotations[static_cast<size_t>(rig->getSkeleton().findBone("hand.r"))] =
+      glm::angleAxis(0.6f, glm::vec3(0.0f, 0.0f, 1.0f));
+  REQUIRE(rig->setPose(pose));
+  // Turned about Z alone: no pitch, no yaw, a roll of the angle.
+  OkRotation reported = sword->getRotation();
+  REQUIRE_THAT(reported.getPitch(), WithinAbs(0.0f, CLOSE));
+  REQUIRE_THAT(reported.getYaw(), WithinAbs(0.0f, CLOSE));
+  REQUIRE_THAT(reported.getRoll(), WithinAbs(0.6f, CLOSE));
+  delete sword;
+  delete result.item;
+  testRemoveDir(dir);
+}
