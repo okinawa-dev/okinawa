@@ -230,16 +230,16 @@ OkPalette OkPalette::fromImage(const std::vector<unsigned char> &rgba,
   }
 
   for (size_t b = 0; b < boxes.size(); b++) {
-    unsigned long sum[3] = {0, 0, 0};
-    size_t        n      = boxes[b].end - boxes[b].begin;
+    unsigned long long sum[3] = {0, 0, 0};
+    size_t             n      = boxes[b].end - boxes[b].begin;
     for (size_t i = boxes[b].begin; i < boxes[b].end; i++) {
       for (int c = 0; c < 3; c++) {
-        sum[c] += static_cast<unsigned long>(channelOf(pixels[i], c));
+        sum[c] += static_cast<unsigned long long>(channelOf(pixels[i], c));
       }
     }
     std::array<float, 3> average;
     for (int c = 0; c < 3; c++) {
-      unsigned long rounded = (sum[c] + n / 2) / n;
+      unsigned long long rounded = (sum[c] + n / 2) / n;
       average[static_cast<size_t>(c)] =
           static_cast<float>(rounded) / BYTE_SCALE;
     }
