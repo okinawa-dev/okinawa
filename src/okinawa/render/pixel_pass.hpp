@@ -52,7 +52,8 @@ public:
     bool outline;
     /// Outline in the palette's darkest colour when there is a palette.
     bool outlineFromPalette;
-    /// The outline colour otherwise.
+    /// The outline colour otherwise; with a palette it is snapped to
+    /// the nearest palette colour like every other pixel.
     std::array<float, 3> outlineColor;
     /// A step in depth (world units) beyond which one object's pixels
     /// are an edge: about 5 % of the model's height is a good start.
