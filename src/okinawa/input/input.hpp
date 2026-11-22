@@ -134,7 +134,8 @@ public:
    * @brief Whether the injected pointer is being driven RIGHT NOW.
    *
    * It goes quiet on its own a couple of seconds after the last call,
-   * and the moment the physical mouse moves. Left latched on -- which
+   * and the moment the physical mouse moves inside the window (see
+   * OkInjectedPointer::physicalMoveEnds). Left latched on -- which
    * is how it was written first -- an application feeding it into its
    * interface pushes a stale position every frame and the person at the
    * window finds their own mouse does nothing: an agent that touched

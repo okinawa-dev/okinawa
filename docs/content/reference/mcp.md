@@ -135,8 +135,10 @@ whether something asked for is still waiting to be shown.
 
 And ask `injectedPointerUsed()` every frame rather than remembering the
 answer. The injected pointer **goes quiet two seconds after the last
-call, and the instant the physical mouse moves**: a hand on the desk
-beats anything driving from outside. Fed unconditionally once it had
+call, and the instant the physical mouse moves inside the window**: a
+hand on the desk beats anything driving from outside. (Only a real move
+with the cursor inside the window counts; the mouse moving over another
+window, which macOS reports to the focused one, does not.) Fed unconditionally once it had
 been used, it pushes a stale position every frame and the person at the
 window finds their own mouse does nothing.
 

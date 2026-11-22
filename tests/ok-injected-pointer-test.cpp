@@ -249,3 +249,29 @@ TEST_CASE("Ending the drive lets every injected button go",
   REQUIRE_FALSE(pointer.anyDown());
   REQUIRE_FALSE(pointer.pending());
 }
+
+TEST_CASE("Only a real move inside the window ends the drive",
+          "[input][pointer]") {
+  // A 100 x 80 window.
+  REQUIRE(OkInjectedPointer::physicalMoveEnds(10.0, 10.0, true, 12.0, 10.0, 100,
+                                              80));
+  // Nothing reported before: a move into the window counts.
+  REQUIRE(OkInjectedPointer::physicalMoveEnds(10.0, 10.0, false, 0.0, 0.0, 100,
+                                              80));
+  // The same place again is no move.
+  REQUIRE_FALSE(OkInjectedPointer::physicalMoveEnds(10.0, 10.0, true, 10.0,
+                                                    10.0, 100, 80));
+  // The mouse moving over another window or the desktop, which macOS
+  // reports to the focused window, left, right, above and below it.
+  REQUIRE_FALSE(OkInjectedPointer::physicalMoveEnds(-5.0, 10.0, true, -6.0,
+                                                    10.0, 100, 80));
+  REQUIRE_FALSE(OkInjectedPointer::physicalMoveEnds(100.0, 10.0, true, 99.0,
+                                                    10.0, 100, 80));
+  REQUIRE_FALSE(OkInjectedPointer::physicalMoveEnds(10.0, -1.0, true, 10.0,
+                                                    -2.0, 100, 80));
+  REQUIRE_FALSE(OkInjectedPointer::physicalMoveEnds(10.0, 80.0, true, 10.0,
+                                                    81.0, 100, 80));
+  // No window size known: nothing is inside it.
+  REQUIRE_FALSE(
+      OkInjectedPointer::physicalMoveEnds(10.0, 10.0, true, 12.0, 10.0, 0, 0));
+}

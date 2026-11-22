@@ -952,6 +952,17 @@ void OkCore::mouseCallback(GLFWwindow *window, double xpos, double ypos) {
   static float lastX      = static_cast<float>(xpos);
   static float lastY      = static_cast<float>(ypos);
   static bool  firstMouse = true;
+  // The last place reported, whatever the focus or the gate: what tells a
+  // real move from a report of the same place.
+  static bool   seen      = false;
+  static double seenX     = 0.0;
+  static double seenY     = 0.0;
+  bool          wasSeen   = seen;
+  double        previousX = seenX;
+  double        previousY = seenY;
+  seen                    = true;
+  seenX                   = xpos;
+  seenY                   = ypos;
 
   // Physical input off, or the window not focused: nothing here applies,
   // and the baseline is dropped so that coming back does not arrive as
@@ -965,9 +976,21 @@ void OkCore::mouseCallback(GLFWwindow *window, double xpos, double ypos) {
   // A HAND ON THE DESK BEATS ANYTHING DRIVING FROM OUTSIDE. The moment
   // the physical mouse moves, whatever was injected stops being fed to
   // the application: two pointers fighting over one cursor is a person
-  // finding that their own mouse does nothing.
+  // finding that their own mouse does nothing. Only a real move inside
+  // the window counts: macOS reports the mouse moving anywhere on the
+  // screen to the focused window, and a person working in another
+  // window would otherwise take every click from an agent driving this
+  // one.
   if (_input != nullptr) {
-    _input->clearInjectedPointer();
+    int width  = 0;
+    int height = 0;
+    if (window != nullptr) {
+      glfwGetWindowSize(window, &width, &height);
+    }
+    if (OkInjectedPointer::physicalMoveEnds(xpos, ypos, wasSeen, previousX,
+                                            previousY, width, height)) {
+      _input->clearInjectedPointer();
+    }
   }
 
   // The pointer's motion is followed from here on whether or not the

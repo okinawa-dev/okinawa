@@ -77,7 +77,12 @@ notch delivered twice is one turn of the wheel doing two steps.
 
 `injectedPointerUsed()` is a question about **now**, not a latch: it
 goes false two seconds after the last call that touched the pointer,
-and the moment the physical mouse moves. A hand on the desk beats
+and the moment the physical mouse moves inside the window. Only a real
+movement counts (a place other than the last one reported) with the
+cursor within the window: macOS reports the mouse moving anywhere on
+the screen to the focused window, and a person working in another
+window would otherwise take every click from an agent driving this one
+(`OkInjectedPointer::physicalMoveEnds`). A hand on the desk beats
 anything driving from outside, and an application that trusted a latch
 here leaves the person at the window with a mouse that does nothing.
 

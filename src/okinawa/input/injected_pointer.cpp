@@ -136,6 +136,16 @@ bool OkInjectedPointer::driving(double now) const {
   return now < _until || anyDown() || pending();
 }
 
+bool OkInjectedPointer::physicalMoveEnds(double x, double y, bool seen,
+                                         double lastX, double lastY, int width,
+                                         int height) {
+  if (seen && x == lastX && y == lastY) {
+    return false;
+  }
+  return x >= 0.0 && y >= 0.0 && x < static_cast<double>(width) &&
+         y < static_cast<double>(height);
+}
+
 void OkInjectedPointer::end() {
   _until = 0.0;
   clear();

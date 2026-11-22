@@ -67,6 +67,21 @@ public:
   bool driving(double now) const;
   void end();
 
+  /**
+   * @brief Whether the person's own mouse, reported at x,y, ends the
+   *        drive.
+   *
+   * Only a real movement inside the window does: a place other than the
+   * last one reported (`seen` false when none was), with the cursor
+   * within the window's `width` x `height` (window points, the cursor
+   * callback's frame). macOS reports to the focused window the mouse
+   * moving anywhere on the screen, so a hand on the mouse over another
+   * window or the desktop would otherwise drop every click an agent
+   * sends; and a report of the place already known is not a move.
+   */
+  static bool physicalMoveEnds(double x, double y, bool seen, double lastX,
+                               double lastY, int width, int height);
+
   double x() const {
     return _x;
   }
