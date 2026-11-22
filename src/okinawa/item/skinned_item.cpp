@@ -194,18 +194,23 @@ glm::vec3 OkSkinnedItem::skinPoint(const glm::vec3 &point,
                                    const std::vector<glm::mat4> &matrices) {
   // The shader's sum, term for term: weights are normalised when stored,
   // so there is nothing to divide by.
+  if (matrices.empty()) {
+    return point;
+  }
   glm::vec4 sum(0.0f);
   float     total = 0.0f;
+  long      last  = static_cast<long>(matrices.size()) - 1;
   for (int k = 0; k < MAX_INFLUENCES; k++) {
     float weight = weightsOfVertex[k];
     if (weight <= 0.0f) {
       continue;
     }
-    size_t joint = static_cast<size_t>(std::lround(jointsOfVertex[k]));
-    if (joint >= matrices.size()) {
-      continue;
-    }
-    sum += weight * (matrices[joint] * glm::vec4(point, 1.0f));
+    // A joint out of range is clamped to the nearest bone, as the shader
+    // clamps it: the two never disagree about a vertex.
+    long joint = std::lround(jointsOfVertex[k]);
+    joint      = std::min(std::max(joint, 0L), last);
+    sum += weight *
+           (matrices[static_cast<size_t>(joint)] * glm::vec4(point, 1.0f));
     total += weight;
   }
   if (total <= NO_WEIGHT) {

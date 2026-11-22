@@ -142,6 +142,10 @@ public:
    *
    * The reference the GPU is tested against, and what a tool uses to
    * measure a posed mesh (bounds, framing) without drawing it.
+   *
+   * skinPoint: a joint is rounded to the nearest whole number and
+   * clamped to 0..matrices.size() - 1, as the shader clamps it; with no
+   * matrices the point is returned as it is.
    */
   void             skinPositions(std::vector<float> *out) const;
   static glm::vec3 skinPoint(const glm::vec3              &point,

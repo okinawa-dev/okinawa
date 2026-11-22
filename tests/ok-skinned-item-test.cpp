@@ -5,6 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <string>
 #include <vector>
@@ -261,6 +262,35 @@ TEST_CASE("Given inverse bind matrices replace the rest pose's", "[skinned]") {
   glm::vec3 moved =
       OkSkinnedItem::skinPoint(point, joints, weights, item.getSkinMatrices());
   REQUIRE_THAT(moved.x, WithinAbs(1.0f, CLOSE));
+}
+
+TEST_CASE("A joint out of range is clamped like the shader clamps it",
+          "[skinned]") {
+  // No item: the CPU skinning is pure arithmetic on the matrices given.
+  std::vector<glm::mat4> matrices;
+  matrices.push_back(glm::translate(glm::mat4(1.0f), glm::vec3(1, 0, 0)));
+  matrices.push_back(glm::translate(glm::mat4(1.0f), glm::vec3(0, 2, 0)));
+  glm::vec3 point(0.0f);
+  float     weights[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+
+  SECTION("past the last bone: the last one") {
+    float     joints[4] = {7.0f, 0.0f, 0.0f, 0.0f};
+    glm::vec3 moved =
+        OkSkinnedItem::skinPoint(point, joints, weights, matrices);
+    REQUIRE_THAT(moved.y, WithinAbs(2.0f, CLOSE));
+  }
+  SECTION("below the first: the first one") {
+    float     joints[4] = {-3.0f, 0.0f, 0.0f, 0.0f};
+    glm::vec3 moved =
+        OkSkinnedItem::skinPoint(point, joints, weights, matrices);
+    REQUIRE_THAT(moved.x, WithinAbs(1.0f, CLOSE));
+  }
+  SECTION("no matrices at all: the point as it is") {
+    float     joints[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    glm::vec3 moved     = OkSkinnedItem::skinPoint(point, joints, weights,
+                                                   std::vector<glm::mat4>());
+    REQUIRE_THAT(moved.x, WithinAbs(0.0f, CLOSE));
+  }
 }
 
 TEST_CASE("A skeleton with more bones than the shader holds is refused",
