@@ -179,3 +179,37 @@ data extension, it holds no triangles, or its skeleton has more than 128
 bones.
 
 The importer creates GL objects: call it on the loop thread.
+
+## OkGltfExporter
+
+```cpp
+#include "okinawa/exporters/gltf.hpp"
+```
+
+Writes a model as one `.glb`: a mesh node with a primitive per material
+(positions, normals, indices, a base colour) and, when the model has a
+skeleton, a node per bone and a skin over them, bound at the skeleton's
+rest pose unless `inverseBind` says otherwise. Colours are given in sRGB
+and written linear, as glTF wants them; `OkGltfImporter` reads them back
+within 1/255. Materials are written non-metallic and fully rough (a plain
+diffuse colour, as other tools should show it); the importer lists those
+factors under `unsupported`, since it only reads the base colour.
+
+```cpp
+OkGltfExporter::Model model;
+model.name     = "Body";
+model.skeleton = skeleton;            // empty: a plain mesh
+OkGltfExporter::Primitive skin;
+skin.positions = {...};               // x, y, z a vertex
+skin.normals   = {...};
+skin.indices   = {...};               // three a triangle
+skin.joints    = {...};               // four bone indices a vertex
+skin.weights   = {...};               // four weights a vertex
+skin.baseColor = {0.88f, 0.67f, 0.54f, 1.0f};
+model.primitives.push_back(skin);
+std::string error;
+if (!OkGltfExporter::writeGlb(model, "body.glb", &error)) { ... }
+```
+
+`toGlb` gives the bytes instead of writing them. It builds bytes only and
+touches no GL, so it can run in a job.
