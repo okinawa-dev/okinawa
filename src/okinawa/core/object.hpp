@@ -78,6 +78,16 @@ public:
   void    setPosition(float x, float y, float z);
   void    setPosition(const OkPoint &newPosition);
   void    move(float dx, float dy, float dz);
+  /**
+   * @brief Put the object's origin at a WORLD position, the one
+   *        getPosition() will then report.
+   *
+   * The local position is worked out through the inverse of the parent's
+   * whole transform (rotation, scale and position, a parent's matrix
+   * included). Unparented it is setPosition. While the object has a
+   * matrix of its own the position is kept but not read, as setPosition.
+   */
+  void setWorldPosition(const OkPoint &worldPosition);
 
   void setDrawOriginAxis(bool drawAxis) {
     drawOriginAxis = drawAxis;
@@ -146,6 +156,18 @@ public:
   void       setRotation(float x, float y, float z);
   void       setRotation(const OkRotation &newRotation);
   void       rotate(float dx, float dy, float dz);
+  /**
+   * @brief Turn the object to a WORLD rotation, the one getRotation()
+   *        will then report.
+   *
+   * The local rotation is the parent's world rotation (scale taken out)
+   * undone, then this one. Unparented it is setRotation. Exact under a
+   * parent chain scaled alike on every axis; under an uneven scale the
+   * drawn axes are sheared and only approximately these (see
+   * setLocalMatrix). While the object has a matrix of its own the angles
+   * are kept but not read, as setRotation.
+   */
+  void setWorldRotation(const OkRotation &worldRotation);
 
   // Scale
   OkPoint getScaling() const {

@@ -2,6 +2,7 @@
 #include "camera.hpp"
 #include "../config/config.hpp"
 #include "../core/gl_config.hpp"
+#include "../utils/logger.hpp"
 #include "core.hpp"
 #include "core/object.hpp"
 #include "math/point.hpp"
@@ -357,6 +358,14 @@ void OkCamera::updateForTarget(const OkObject *target, float dt) {
 }
 
 void OkCamera::look(float yawDeg, float pitchDeg) {
+  // A camera placed by a matrix (a node read from a file, say) is not
+  // turned by angles: they are kept under the matrix but not read, and
+  // a look would change nothing on screen while it moved them.
+  if (hasLocalMatrix()) {
+    OkLogger::warning("Camera", "look() ignored on '" + getName() +
+                                    "': it is placed by a local matrix");
+    return;
+  }
   // Free-fly: rotate self. Convention: +yaw looks right, +pitch looks up. Pitch
   // is clamped to avoid flipping.
   // The angles are worked in the world, where "up" and "right" mean
@@ -367,15 +376,7 @@ void OkCamera::look(float yawDeg, float pitchDeg) {
   const float maxPitch = glm::radians(89.0f);
   pitch                = std::min(pitch, maxPitch);
   pitch                = std::max(pitch, -maxPitch);
-  OkRotation world(pitch, yaw, rot.getRoll());
-  if (getParent() == nullptr) {
-    setRotation(world);
-    return;
-  }
-  // setRotation is local: under a rotated parent the world rotation is
-  // taken back through the parent's (a rotation's inverse is its
-  // transpose), or the camera turns by the parent's rotation twice.
-  glm::mat4 parentInverse =
-      glm::transpose(getParent()->getRotation().getMatrix());
-  setRotation(OkRotation::fromMatrix(parentInverse * world.getMatrix()));
+  // setRotation is local: under a rotated parent it would turn the
+  // camera by the parent's rotation twice.
+  setWorldRotation(OkRotation(pitch, yaw, rot.getRoll()));
 }

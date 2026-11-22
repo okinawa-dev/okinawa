@@ -5,8 +5,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <cmath>
 #include <glm/glm.hpp>
 #include <glm/gtc/constants.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 #include <string>
 
 using Catch::Matchers::WithinAbs;
@@ -167,7 +169,87 @@ TEST_CASE("look() under a rotated parent turns the camera in the world",
   glm::vec3 drawnForward = -glm::normalize(glm::vec3(drawn[2]));
   requireSameDirection(OkPoint(drawnForward.x, drawnForward.y, drawnForward.z),
                        wanted);
+  // Under a pitched parent the camera's world roll is not zero, and
+  // look() keeps it: the whole basis drawn is the target's, up included.
+  REQUIRE(std::fabs(before.getRoll()) > 0.01f);
+  REQUIRE_THAT(camera->getRotation().getRoll(),
+               WithinAbs(target.getRoll(), TOLERANCE));
+  requireSameBasis(target.getMatrix(), drawn);
 
   camera->detachFromParent();
   delete camera;
+}
+
+TEST_CASE("look() on a camera placed by a matrix does nothing",
+          "[camera][transform]") {
+  OkCamera *camera = new OkCamera("matrix", 800, 600);
+  camera->setPerspective(45.0f, 0.1f, 100.0f);
+  OkRotation kept(0.1f, 0.2f, 0.0f);
+  camera->setRotation(kept);
+  glm::mat4 placed = glm::rotate(glm::mat4(1.0f), 0.4f, glm::vec3(0, 1, 0));
+  camera->setLocalMatrix(placed);
+  glm::mat4 before = camera->getTransformMatrix();
+
+  camera->look(30.0f, 10.0f);
+
+  glm::mat4 after = camera->getTransformMatrix();
+  for (int column = 0; column < 4; column++) {
+    for (int row = 0; row < 4; row++) {
+      REQUIRE(after[column][row] == before[column][row]);
+    }
+  }
+  // The angles kept underneath are not touched either.
+  camera->clearLocalMatrix();
+  REQUIRE(camera->getRotation() == kept);
+  delete camera;
+}
+
+TEST_CASE("setWorldPosition and setWorldRotation land where asked",
+          "[object][transform]") {
+  Node parent("parent");
+  Node child("child");
+  child.attachTo(&parent);
+  parent.setPosition(3.0f, -1.0f, 2.0f);
+  parent.setRotation(0.3f, 1.1f, -0.4f);
+  child.setRotation(0.5f, 0.0f, 0.2f);
+  child.setScaling(0.5f, 2.0f, 1.0f);
+
+  OkPoint    where(-4.0f, 7.5f, 0.25f);
+  OkRotation facing(-0.2f, 2.0f, 0.35f);
+
+  SECTION("under a rotated, uniformly scaled parent") {
+    parent.setScaling(2.0f, 2.0f, 2.0f);
+    child.setWorldPosition(where);
+    child.setWorldRotation(facing);
+    requireSameDirection(child.getPosition(), where.toVec3());
+    requireSameBasis(facing.getMatrix(), child.getTransformMatrix());
+    // Turning it did not move it: the position is the local one kept.
+    requireSamePosition(where, child.getTransformMatrix());
+  }
+
+  SECTION("the position under an unevenly scaled parent") {
+    parent.setScaling(1.0f, 3.0f, 0.5f);
+    child.setWorldPosition(where);
+    requireSameDirection(child.getPosition(), where.toVec3());
+  }
+
+  SECTION("under a parent placed by a matrix") {
+    glm::mat4 placed = glm::translate(glm::mat4(1.0f), glm::vec3(1, 2, 3)) *
+                       glm::rotate(glm::mat4(1.0f), 0.7f, glm::vec3(0, 0, 1));
+    parent.setLocalMatrix(placed);
+    child.setWorldPosition(where);
+    child.setWorldRotation(facing);
+    requireSameDirection(child.getPosition(), where.toVec3());
+    requireSameBasis(facing.getMatrix(), child.getTransformMatrix());
+  }
+
+  SECTION("unparented: the plain setters, exactly") {
+    Node lone("lone");
+    lone.setWorldPosition(where);
+    lone.setWorldRotation(facing);
+    REQUIRE(lone.getPosition() == where);
+    REQUIRE(lone.getRotation() == facing);
+  }
+
+  child.detachFromParent();
 }

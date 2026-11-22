@@ -146,6 +146,30 @@ void OkObject::move(float dx, float dy, float dz) {
   updateTransform();
 }
 
+void OkObject::setWorldPosition(const OkPoint &worldPosition) {
+  if (_parent == nullptr) {
+    setPosition(worldPosition);
+    return;
+  }
+  // getPosition() is the parent's matrix applied to the local position,
+  // whatever the object's own rotation and scale: undo the parent.
+  glm::vec4 local = glm::inverse(_parent->getTransformMatrix()) *
+                    glm::vec4(worldPosition.toVec3(), 1.0f);
+  setPosition(local.x, local.y, local.z);
+}
+
+void OkObject::setWorldRotation(const OkRotation &worldRotation) {
+  if (_parent == nullptr) {
+    setRotation(worldRotation);
+    return;
+  }
+  // The parent's world rotation is a pure one: its inverse is its
+  // transpose.
+  glm::mat4 parentInverse = glm::transpose(_parent->getRotation().getMatrix());
+  setRotation(
+      OkRotation::fromMatrix(parentInverse * worldRotation.getMatrix()));
+}
+
 /**
  * @brief Get the rotation of the object in world coordinates.
  *        For an object with a parent (or a matrix of its own) this is the

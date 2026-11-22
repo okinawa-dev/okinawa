@@ -87,6 +87,8 @@ public:
   virtual void updateForTarget(const OkObject *target, float dt);
   // Apply a look delta in degrees (mouse / look equivalent). Base behaviour is
   // free-fly: rotate self with pitch clamped. Subclasses may orbit or ignore.
+  // The angles are world ones (setWorldRotation), roll kept. A camera placed
+  // by a local matrix is not turned: a warning is logged and nothing changes.
   virtual void look(float yawDeg, float pitchDeg);
   // Apply a zoom delta (mouse-wheel notches; + zooms in, - zooms out). Base
   // ignores it; subclasses pull the orbit closer (third-person distance) or
