@@ -74,8 +74,9 @@ void OkThirdPersonCamera::updateForTarget(const OkObject *target, float dt) {
   // along the reverse, so the camera is behind + above and aims at the avatar.
   OkPoint look(std::sin(_yaw) * cp, sp, std::cos(_yaw) * cp);
   OkPoint eye = focus + look * (-_distance);
-  setPosition(eye);
-  setRotation(
+  // World values, so a parent does not move or turn the view.
+  setWorldPosition(eye);
+  setWorldRotation(
       OkMath::lookAt(eye, focus));  // forward == look -> get_state matches
   setSpeed(0.0f, 0.0f, 0.0f);
 }

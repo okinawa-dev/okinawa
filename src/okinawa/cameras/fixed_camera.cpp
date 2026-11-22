@@ -12,14 +12,16 @@ OkFixedCamera::OkFixedCamera(const std::string &name, int width, int height)
 void OkFixedCamera::place(const OkPoint &position, bool lookAtTarget) {
   _position     = position;
   _lookAtTarget = lookAtTarget;
-  setPosition(_position);
+  setWorldPosition(_position);
 }
 
 void OkFixedCamera::updateForTarget(const OkObject *target, float dt) {
   (void)dt;
-  setPosition(_position);
+  // World values: under a parent, a local write would be moved and turned
+  // by it.
+  setWorldPosition(_position);
   if (_lookAtTarget && target != nullptr) {
-    setRotation(OkMath::lookAt(_position, target->getPosition()));
+    setWorldRotation(OkMath::lookAt(_position, target->getPosition()));
   }
   setSpeed(0.0f, 0.0f, 0.0f);
 }

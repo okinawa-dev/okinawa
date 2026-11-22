@@ -220,8 +220,8 @@ void OkSkybox::drawSun(float camX, float camY, float camZ) {
 
   const float DIST = 820.0f;  // inside the dome
   OkPoint     pos(camX + sx * DIST, camY + sy * DIST, camZ + sz * DIST);
-  _sunDisc->setPosition(pos.x(), pos.y(), pos.z());
-  _sunDisc->setRotation(
+  _sunDisc->setWorldPosition(pos);
+  _sunDisc->setWorldRotation(
       OkBillboard::facingRotation(pos, OkPoint(camX, camY, camZ)));
 
   const float *col = OkLighting::getSunColor();
@@ -258,7 +258,7 @@ void OkSkybox::draw(float camX, float camY, float camZ) {
     return;
   }
 
-  _dome->setPosition(camX, camY, camZ);
+  _dome->setWorldPosition(OkPoint(camX, camY, camZ));
   glDisable(GL_DEPTH_TEST);
   glDepthMask(GL_FALSE);
   glDisable(GL_CULL_FACE);

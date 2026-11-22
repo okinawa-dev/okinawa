@@ -41,8 +41,9 @@ void OkTopDownCamera::updateForTarget(const OkObject *target, float dt) {
   OkPoint look(p.x(), p.y(), p.z());
 
   setPerspective(_fov, 1.0f, _height * kFarPerHeight + kFarSlack);
-  setPosition(eye);
+  // World values, so a parent does not move or turn the view.
+  setWorldPosition(eye);
   // Straight down, world north (+Z) up on screen.
-  setRotation(OkMath::lookAt(eye, look, OkPoint(0.0f, 0.0f, 1.0f)));
+  setWorldRotation(OkMath::lookAt(eye, look, OkPoint(0.0f, 0.0f, 1.0f)));
   setSpeed(0.0f, 0.0f, 0.0f);
 }

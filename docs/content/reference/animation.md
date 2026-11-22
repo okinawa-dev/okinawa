@@ -180,7 +180,9 @@ What reads a world value and writes one back uses them: a camera's
 `look()` (yaw and pitch worked in the world, roll kept), the inspection
 camera's zoom, pan, orbit and view distance, the spectator camera's flight,
 the ground and pan controllers' steps and facing, a billboard's facing and
-camera offset, and the MCP `view` tool's `x`, `y`, `z`. So a camera on a
+camera offset, the following cameras' placement (third-person, top-down and
+fixed: each puts itself where it would be unparented), the skybox's dome and
+sun disc, and the MCP `view` tool's `x`, `y`, `z`. So a camera on a
 turned rig turns the way the mouse says, and a view passed back to `view`
 is the same view. `look()` on a camera placed by a local matrix logs a
 warning and does nothing: its angles are not read.
