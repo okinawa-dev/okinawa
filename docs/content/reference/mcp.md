@@ -233,7 +233,7 @@ This registers the server (named `okinawa` here) at local scope. Reload or recon
 
 ## Compile-time toggle
 
-The server is compiled in by default and guarded by `OKINAWA_WITH_MCP` (xmake option `mcp`). Exclude it from lean builds with `xmake f --mcp=n`, or be explicit with `--mcp=y`. When excluded, no MCP/HTTP code or its header-only dependencies land in the binary.
+The server is guarded by `OKINAWA_WITH_MCP`, which `mcp-config.hpp` decides from the build mode: compiled in a `debug` build, left out of `release` and `releasedbg` (both define `NDEBUG`). Override that with at most one of two xmake options: `xmake f --mcp=y` forces it in, `xmake f --no-mcp=y` forces it out. When excluded, no MCP/HTTP code or its header-only dependencies land in the binary, and `OkCore::enableMcpServer()` only logs a warning.
 
 ## OkMcpServer methods
 
