@@ -154,10 +154,37 @@ with. `OkItem::getRangeTextureName(range)` returns the name a range is drawn
 from. Images embedded as data URIs are not read (use a `.glb`, or a file
 beside the `.gltf`).
 
+### Animations
+
+The animations of a skinned file come back in `result.animations`, in the
+file's order, each an `OkClip` of the item's skeleton that places every bone
+in every frame:
+
+```cpp
+OkGltfImporter::Result result;
+OkGltfImporter::importFile("assets/adventurer.glb", &result);   // 30 fps
+int idle = result.findAnimation("Idle");   // or "CharacterArmature|Idle"
+animator.play(&result.animations[idle].clip, true, 0.25f);
+```
+
+The name drops the armature prefix exporters add (`CharacterArmature|Idle`
+is `Idle`; `sourceName` keeps the file's), and an unnamed one is
+`animation N`. Translation and rotation keys -- LINEAR, STEP and
+CUBICSPLINE -- are evaluated over the node tree and every bone read back
+the way `result.nodePose` is, so keys on an armature above the skeleton move
+its root. Frames go from the first key to the last at the rate asked
+(`importFile(path, &result, fps)`, 30 by default) or a little over it, so
+that a whole number of frames lasts exactly as long as the animation. The
+clips do not loop: a cycle exported from a DCC tool ends on the pose it
+starts with, so play it looped with `OkAnimator` or `sampleFor(..., true,
+...)`. Scale keys, morph weight keys and keys on nodes outside the skeleton
+are listed, not read; a file without a skin lists its animations as
+ignored.
+
 ### What is not read
 
 What is not read is **listed** in `result.unsupported`, one line per kind:
-animations, cameras, lights, scenes other than the default, morph targets,
+animations of a file without a skin, scale and morph weight keys, cameras, lights, scenes other than the default, morph targets,
 points and lines, more than four influences per vertex, texture coordinate
 sets after the first, vertex colours and custom attributes, metallic and
 roughness (except a plain colour: fully rough, no metallic-roughness

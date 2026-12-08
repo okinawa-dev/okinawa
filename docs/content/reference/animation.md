@@ -81,6 +81,36 @@ its first; one that does not loop lasts (N - 1) / fps and holds its ends.
 `sampleFor` maps the clip onto any skeleton by bone name, starting from the
 skeleton's rest pose, so bones the clip does not name stay at rest.
 
+A clip can also place **every** bone: `addFrame(translations, rotations)`
+takes one translation and one rotation per bone, and `hasTranslations()` is
+then true. Rigs that hang the feet or pole targets from the root move them
+by translation, so clips imported from glTF are of this kind. Every frame of
+a clip is of one kind. `sampleFor(skeleton, time, loop, &pose)` plays a clip
+looped or held whatever its own loop flag: looped, the time wraps over
+`getDuration()`; held, it stops on the first and last frames.
+
+### Blending and the animator
+
+```cpp
+#include "okinawa/animation/animator.hpp"
+
+OkSkeleton::blend(from, to, 0.3f, &pose);  // 30 % of the way
+
+OkAnimator animator;
+animator.setSkeleton(item->getSkeleton());
+animator.play(&idle, true, 0.0f);        // looped, no fade
+animator.play(&wave, false, 0.25f);      // held at its end, 0.25 s fade
+animator.update(dt);
+animator.getPose(&pose);
+item->setPose(pose);
+```
+
+`OkSkeleton::blend` mixes two poses bone by bone: translations in a straight
+line, rotations along the shorter arc. `OkAnimator` plays one clip at a time
+and crossfades to the next: the clip it fades from keeps playing under the
+new one, and a clip started in the middle of a fade fades from the pose
+showing at that moment, so nothing jumps. It does not own the clips.
+
 ### okinawa-clip
 
 ```json
@@ -90,7 +120,10 @@ skeleton's rest pose, so bones the clip does not name stay at rest.
               { "root": [0, 1.02, 0], "rotations": [[0, 0, 0, 1], [0.1, 0, 0, 0.995]] } ] }
 ```
 
-`frameCount` may be left out; when present it must match the frames.
+`frameCount` may be left out; when present it must match the frames. A clip
+that places every bone is written as version 2, whose frames carry
+`"translations": [[x, y, z], ...]` (one per bone, the first the root's)
+instead of `"root"`; a clip that moves only its root is still version 1.
 
 ## Skinned items
 

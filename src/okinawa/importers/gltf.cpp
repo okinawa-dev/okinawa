@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <iomanip>
@@ -190,7 +191,7 @@ namespace {
   class GltfBuilder {
   public:
     GltfBuilder(const cgltf_data *source, const std::string &file,
-                OkGltfImporter::Result *result);
+                OkGltfImporter::Result *result, float animationFps);
     bool run();
 
   private:
@@ -221,8 +222,13 @@ namespace {
                         std::vector<float> *jointData,
                         std::vector<float> *weightData);
     void releaseOwnTextures();
+    void readAnimations();
+    bool bakeAnimation(const cgltf_animation              &animation,
+                       const std::set<const cgltf_node *> &moving,
+                       OkClip                             *clip);
 
     const cgltf_data       *data;
+    float                   fps;
     std::string             path;
     std::filesystem::path   folder;
     OkGltfImporter::Result *out;
@@ -255,8 +261,9 @@ namespace {
   };
 
   GltfBuilder::GltfBuilder(const cgltf_data *source, const std::string &file,
-                           OkGltfImporter::Result *result) {
+                           OkGltfImporter::Result *result, float animationFps) {
     data         = source;
+    fps          = animationFps;
     path         = file;
     folder       = std::filesystem::path(file).parent_path();
     out          = result;
@@ -279,10 +286,6 @@ namespace {
    * ones it only uses are listed, whatever part of them was read.
    */
   void GltfBuilder::noteFileFeatures() {
-    if (data->animations_count > 0) {
-      note(std::to_string(data->animations_count) +
-           " animation(s) ignored: animation import is not supported");
-    }
     if (data->cameras_count > 0) {
       note(std::to_string(data->cameras_count) + " camera(s) ignored");
     }
@@ -1239,6 +1242,299 @@ namespace {
     ownTextures.clear();
   }
 
+  /** @brief One channel's keys, read from its sampler. */
+  struct Keys {
+    const cgltf_node         *node;
+    cgltf_animation_path_type path;
+    cgltf_interpolation_type  interpolation;
+    size_t                    components;
+    std::vector<float>        times;
+    std::vector<float>        values;  // in, value, out per key for cubic
+  };
+
+  /** @brief A key's value, the middle one of three for a cubic spline. */
+  glm::vec4 keyValue(const Keys &keys, size_t key) {
+    size_t stride =
+        keys.interpolation == cgltf_interpolation_type_cubic_spline ? 3 : 1;
+    size_t    at = (key * stride + (stride == 3 ? 1 : 0)) * keys.components;
+    glm::vec4 v(0.0f);
+    for (size_t c = 0; c < keys.components; c++) {
+      v[static_cast<int>(c)] = keys.values[at + c];
+    }
+    return v;
+  }
+
+  glm::vec4 tangent(const Keys &keys, size_t key, bool outgoing) {
+    size_t    at = (key * 3 + (outgoing ? 2 : 0)) * keys.components;
+    glm::vec4 v(0.0f);
+    for (size_t c = 0; c < keys.components; c++) {
+      v[static_cast<int>(c)] = keys.values[at + c];
+    }
+    return v;
+  }
+
+  glm::quat asQuat(const glm::vec4 &v) {
+    return OkSkeleton::makeQuat(v.x, v.y, v.z, v.w);
+  }
+
+  /**
+   * @brief A channel at a time: held at its first and last keys outside
+   *        them, stepped, straight (rotations along the shorter arc) or
+   *        on the cubic spline between them.
+   */
+  glm::vec4 sampleKeys(const Keys &keys, float time) {
+    size_t count = keys.times.size();
+    if (count == 1 || time <= keys.times[0]) {
+      return keyValue(keys, 0);
+    }
+    if (time >= keys.times[count - 1]) {
+      return keyValue(keys, count - 1);
+    }
+    size_t k = static_cast<size_t>(
+        std::upper_bound(keys.times.begin(), keys.times.end(), time) -
+        keys.times.begin() - 1);
+    float     span = keys.times[k + 1] - keys.times[k];
+    float     u    = span > 0.0f ? (time - keys.times[k]) / span : 0.0f;
+    glm::vec4 a    = keyValue(keys, k);
+    glm::vec4 b    = keyValue(keys, k + 1);
+    bool      quat = keys.components == 4;
+    if (keys.interpolation == cgltf_interpolation_type_step) {
+      return a;
+    }
+    if (keys.interpolation == cgltf_interpolation_type_cubic_spline) {
+      float     u2 = u * u;
+      float     u3 = u2 * u;
+      glm::vec4 v  = (2 * u3 - 3 * u2 + 1) * a +
+                     (u3 - 2 * u2 + u) * span * tangent(keys, k, true) +
+                     (-2 * u3 + 3 * u2) * b +
+                     (u3 - u2) * span * tangent(keys, k + 1, false);
+      if (quat) {
+        glm::quat q = asQuat(v);
+        float     n = glm::length(q);
+        if (n > 0.0f) {
+          q = q / n;
+        }
+        return glm::vec4(q.x, q.y, q.z, q.w);
+      }
+      return v;
+    }
+    if (quat) {
+      glm::quat q = glm::slerp(asQuat(a), asQuat(b), u);
+      return glm::vec4(q.x, q.y, q.z, q.w);
+    }
+    return a + (b - a) * u;
+  }
+
+  /** @brief A node's own TRS, as the file writes it. */
+  struct NodeTrs {
+    glm::vec3 t;
+    glm::quat r;
+    glm::vec3 s;
+    bool      matrix;
+    glm::mat4 m;
+  };
+
+  NodeTrs restTrs(const cgltf_node *node) {
+    NodeTrs trs;
+    trs.t      = glm::vec3(0.0f);
+    trs.r      = OkSkeleton::makeQuat(0.0f, 0.0f, 0.0f, 1.0f);
+    trs.s      = glm::vec3(1.0f);
+    trs.matrix = node->has_matrix != 0;
+    trs.m      = trs.matrix ? glm::make_mat4(node->matrix) : glm::mat4(1.0f);
+    if (node->has_translation) {
+      trs.t = glm::make_vec3(node->translation);
+    }
+    if (node->has_rotation) {
+      trs.r = OkSkeleton::makeQuat(node->rotation[0], node->rotation[1],
+                                   node->rotation[2], node->rotation[3]);
+    }
+    if (node->has_scale) {
+      trs.s = glm::make_vec3(node->scale);
+    }
+    return trs;
+  }
+
+  glm::mat4 localOf(const NodeTrs &trs) {
+    if (trs.matrix) {
+      return trs.m;
+    }
+    return glm::translate(glm::mat4(1.0f), trs.t) * glm::mat4_cast(trs.r) *
+           glm::scale(glm::mat4(1.0f), trs.s);
+  }
+
+  /**
+   * @brief Every animation, baked into a clip of the skeleton.
+   *
+   * A frame stands every node where the file puts it, moves the keyed
+   * ones, and reads each bone back relative to its parent bone exactly
+   * as buildSkeleton() reads `nodePose`, so a clip and the file's own
+   * pose always agree.
+   */
+  void GltfBuilder::readAnimations() {
+    // The nodes a key can move a bone through: the bones and what stands
+    // above them.
+    std::set<const cgltf_node *> moving;
+    for (size_t b = 0; b < boneNodes.size(); b++) {
+      for (const cgltf_node *at = boneNodes[b]; at != nullptr;
+           at                   = at->parent) {
+        moving.insert(at);
+      }
+    }
+    for (size_t a = 0; a < data->animations_count; a++) {
+      const cgltf_animation    &source = data->animations[a];
+      OkGltfImporter::Animation animation;
+      animation.sourceName =
+          nameOr(source.name, "animation " + std::to_string(a));
+      animation.name = animation.sourceName;
+      size_t bar     = animation.name.rfind('|');
+      if (bar != std::string::npos && bar + 1 < animation.name.size()) {
+        animation.name = animation.name.substr(bar + 1);
+      }
+      for (size_t i = 0; i < out->animations.size(); i++) {
+        if (out->animations[i].name == animation.name) {
+          animation.name = animation.sourceName;
+          break;
+        }
+      }
+      if (bakeAnimation(source, moving, &animation.clip)) {
+        out->animations.push_back(animation);
+      }
+    }
+  }
+
+  bool GltfBuilder::bakeAnimation(const cgltf_animation              &source,
+                                  const std::set<const cgltf_node *> &moving,
+                                  OkClip                             *clip) {
+    std::string       label = nameOr(source.name, "?");
+    std::vector<Keys> channels;
+    float             start = 0.0f;
+    float             end   = 0.0f;
+    bool              timed = false;
+    for (size_t c = 0; c < source.channels_count; c++) {
+      const cgltf_animation_channel &channel = source.channels[c];
+      if (channel.target_node == nullptr || channel.sampler == nullptr) {
+        continue;
+      }
+      Keys keys;
+      keys.node          = channel.target_node;
+      keys.path          = channel.target_path;
+      keys.interpolation = channel.sampler->interpolation;
+      keys.components = keys.path == cgltf_animation_path_type_rotation ? 4 : 3;
+      if (keys.path == cgltf_animation_path_type_weights) {
+        note("morph weight keys ignored: the engine has no morph targets");
+        continue;
+      }
+      size_t stride =
+          keys.interpolation == cgltf_interpolation_type_cubic_spline ? 3 : 1;
+      if (!readFloats(channel.sampler->input, 1, &keys.times) ||
+          !readFloats(channel.sampler->output, keys.components, &keys.values) ||
+          keys.values.size() != keys.times.size() * stride * keys.components) {
+        note("animation '" + label + "': a channel cannot be read, skipped");
+        continue;
+      }
+      if (!timed || keys.times.front() < start) {
+        start = keys.times.front();
+      }
+      if (!timed || keys.times.back() > end) {
+        end = keys.times.back();
+      }
+      timed = true;
+      if (keys.path == cgltf_animation_path_type_scale) {
+        note("scale keys ignored: a pose turns and moves bones, it does not "
+             "scale them");
+        continue;
+      }
+      if (keys.path != cgltf_animation_path_type_translation &&
+          keys.path != cgltf_animation_path_type_rotation) {
+        continue;
+      }
+      if (moving.count(keys.node) == 0) {
+        note("animation keys on nodes outside the skeleton ignored");
+        continue;
+      }
+      channels.push_back(keys);
+    }
+
+    std::vector<std::string> names;
+    for (int b = 0; b < skeleton.getBoneCount(); b++) {
+      names.push_back(skeleton.getBone(b).name);
+    }
+    clip->setBoneNames(names);
+    clip->setLoop(false);
+    float length    = timed ? end - start : 0.0f;
+    int   intervals = 0;
+    if (length > 0.0f) {
+      // Never coarser than asked: 1.05 s at 30 is 32 intervals, not 31.
+      intervals =
+          std::max(1, static_cast<int>(std::ceil(length * fps - 1e-3f)));
+      clip->setFps(static_cast<float>(intervals) / length);
+    } else {
+      clip->setFps(fps);
+    }
+
+    std::map<const cgltf_node *, NodeTrs> rest;
+    for (size_t n = 0; n < data->nodes_count; n++) {
+      rest[&data->nodes[n]] = restTrs(&data->nodes[n]);
+    }
+    for (int f = 0; f <= intervals; f++) {
+      float time = intervals == 0 ? start
+                                  : start + length * static_cast<float>(f) /
+                                                static_cast<float>(intervals);
+      if (f == intervals) {
+        time = end;
+      }
+      std::map<const cgltf_node *, NodeTrs> now = rest;
+      for (size_t k = 0; k < channels.size(); k++) {
+        glm::vec4 v   = sampleKeys(channels[k], time);
+        NodeTrs  &trs = now[channels[k].node];
+        if (channels[k].path == cgltf_animation_path_type_rotation) {
+          trs.r = asQuat(v);
+        } else {
+          trs.t = glm::vec3(v);
+        }
+      }
+      std::map<const cgltf_node *, glm::mat4> world;
+      std::vector<glm::vec3>                  translations;
+      std::vector<glm::quat>                  rotations;
+      for (size_t b = 0; b < boneNodes.size(); b++) {
+        // A bone's world: its node and everything above it.
+        std::vector<const cgltf_node *> chain;
+        for (const cgltf_node *at = boneNodes[b]; at != nullptr;
+             at                   = at->parent) {
+          chain.push_back(at);
+        }
+        glm::mat4 m(1.0f);
+        for (size_t i = chain.size(); i-- > 0;) {
+          std::map<const cgltf_node *, glm::mat4>::const_iterator known =
+              world.find(chain[i]);
+          if (known != world.end()) {
+            m = known->second;
+          } else {
+            m               = m * localOf(now[chain[i]]);
+            world[chain[i]] = m;
+          }
+        }
+        glm::mat4 local  = m;
+        int       parent = skeleton.getBone(static_cast<int>(b)).parent;
+        if (parent >= 0) {
+          local =
+              glm::inverse(world[boneNodes[static_cast<size_t>(parent)]]) * m;
+        }
+        glm::vec3 t(0.0f);
+        glm::quat r = OkSkeleton::makeQuat(0.0f, 0.0f, 0.0f, 1.0f);
+        glm::vec3 s(1.0f);
+        OkSkeleton::decompose(local, &t, &r, &s);
+        translations.push_back(t);
+        rotations.push_back(r);
+      }
+      if (!clip->addFrame(translations, rotations)) {
+        note("animation '" + label + "': a frame could not be baked, skipped");
+        return false;
+      }
+    }
+    return true;
+  }
+
   bool GltfBuilder::run() {
     noteFileFeatures();
     noteMaterialFeatures();
@@ -1258,6 +1554,7 @@ namespace {
       }
       skinnedItem = new OkSkinnedItem(name);
       item        = skinnedItem;
+      readAnimations();
       if (!skinnedItem->setSkeleton(skeleton) ||
           !skinnedItem->setInverseBindMatrices(inverseBind)) {
         out->error = "'" + path + "': the skeleton could not be bound";
@@ -1267,6 +1564,10 @@ namespace {
       }
     } else {
       item = new OkItem(name);
+      if (data->animations_count > 0) {
+        note(std::to_string(data->animations_count) +
+             " animation(s) ignored: the file has no skin to move");
+      }
     }
 
     for (size_t i = 0; i < nodes.size(); i++) {
@@ -1317,7 +1618,24 @@ float OkGltfImporter::linearToSrgb(float linear) {
   return 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
 }
 
+int OkGltfImporter::Result::findAnimation(const std::string &name) const {
+  for (size_t i = 0; i < animations.size(); i++) {
+    if (animations[i].name == name || animations[i].sourceName == name) {
+      return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
 bool OkGltfImporter::importFile(const std::string &path, Result *out) {
+  return importFile(path, out, static_cast<float>(DEFAULT_ANIMATION_FPS));
+}
+
+bool OkGltfImporter::importFile(const std::string &path, Result *out,
+                                float animationFps) {
+  if (!(animationFps > 0.0f) || !std::isfinite(animationFps)) {
+    animationFps = static_cast<float>(DEFAULT_ANIMATION_FPS);
+  }
   if (out == nullptr) {
     return false;
   }
@@ -1371,7 +1689,7 @@ bool OkGltfImporter::importFile(const std::string &path, Result *out) {
     cgltf_free(data);
     return false;
   }
-  GltfBuilder builder(data, path, out);
+  GltfBuilder builder(data, path, out, animationFps);
   bool        ok = builder.run();
   cgltf_free(data);
   if (!ok) {
