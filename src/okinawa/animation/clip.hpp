@@ -92,6 +92,18 @@ public:
    * @return false when the clip has no frames.
    */
   bool sampleFor(const OkSkeleton &skeleton, float time, OkPose *out) const;
+  /**
+   * @brief sampleFor, looped or held whatever the clip's own loop flag.
+   *
+   * `loop` wraps the time over getDuration(): a clip that does not loop
+   * (an imported one, whose last frame repeats its first) plays round
+   * without stopping on that repeat. Held, the time stops at the ends:
+   * before 0 the first frame, past getDuration() the last -- for a
+   * looping clip too, which on its own would go back to its first.
+   * A time that is not finite is 0.
+   */
+  bool sampleFor(const OkSkeleton &skeleton, float time, bool loop,
+                 OkPose *out) const;
 
   /** @brief The clip as an `okinawa-clip` document. */
   std::string toJson() const;
@@ -102,6 +114,9 @@ public:
   bool load(const std::string &path, std::string *error);
 
 private:
+  void poseOf(const OkSkeleton &skeleton, const Frame &frame,
+              OkPose *out) const;
+
   std::vector<std::string> boneNames;
   std::vector<Frame>       frames;
   bool                     translated;

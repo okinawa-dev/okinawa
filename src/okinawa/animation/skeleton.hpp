@@ -117,6 +117,15 @@ public:
    * keeps the two orders from being mixed up.
    */
   static glm::quat makeQuat(float x, float y, float z, float w);
+  /**
+   * @brief Two poses of one skeleton mixed: `weight` 0 is `from`, 1 is
+   *        `to` (held at those ends outside them). Translations move in
+   *        a straight line, rotations along the shorter arc.
+   * @return false, with `out` untouched, when the poses are not of the
+   *         same number of bones or `out` is null.
+   */
+  static bool blend(const OkPose &from, const OkPose &to, float weight,
+                    OkPose *out);
   /** @brief T * R * S. */
   static glm::mat4 compose(const glm::vec3 &translation,
                            const glm::quat &rotation, const glm::vec3 &scale);

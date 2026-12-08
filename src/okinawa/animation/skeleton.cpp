@@ -2,6 +2,7 @@
 #include "skeleton.hpp"
 #include "animation-json.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -136,6 +137,30 @@ bool OkSkeleton::worldTransforms(const OkPose           &pose,
       (*out)[i] = (*out)[static_cast<size_t>(parent)] * local;
     }
   }
+  return true;
+}
+
+bool OkSkeleton::blend(const OkPose &from, const OkPose &to, float weight,
+                       OkPose *out) {
+  if (out == nullptr || from.rotations.size() != to.rotations.size() ||
+      from.translations.size() != to.translations.size() ||
+      from.rotations.size() != from.translations.size()) {
+    return false;
+  }
+  float along = std::isfinite(weight) ? weight : 0.0f;
+  along       = std::min(std::max(along, 0.0f), 1.0f);
+  OkPose mixed;
+  mixed.translations.resize(from.translations.size());
+  mixed.rotations.resize(from.rotations.size());
+  for (size_t i = 0; i < from.rotations.size(); i++) {
+    mixed.translations[i] =
+        glm::mix(from.translations[i], to.translations[i], along);
+    // glm::slerp flips one end when the two are more than half a turn
+    // apart, so the mix takes the shorter arc.
+    mixed.rotations[i] =
+        glm::normalize(glm::slerp(from.rotations[i], to.rotations[i], along));
+  }
+  *out = mixed;
   return true;
 }
 

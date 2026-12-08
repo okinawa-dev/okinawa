@@ -223,6 +223,39 @@ bool OkClip::sampleFor(const OkSkeleton &skeleton, float time,
   if (out == nullptr || !sample(time, &frame)) {
     return false;
   }
+  poseOf(skeleton, frame, out);
+  return true;
+}
+
+bool OkClip::sampleFor(const OkSkeleton &skeleton, float time, bool looped,
+                       OkPose *out) const {
+  if (out == nullptr || frames.empty()) {
+    return false;
+  }
+  double at       = std::isfinite(time) ? static_cast<double>(time) : 0.0;
+  double duration = static_cast<double>(getDuration());
+  if (looped) {
+    // A looping clip wraps by itself; one that does not is wrapped here.
+    if (!loop && duration > 0.0) {
+      at = std::fmod(at, duration);
+      if (at < 0.0) {
+        at += duration;
+      }
+    }
+  } else if (loop) {
+    // A clip that does not loop holds by itself; one that does would go
+    // from its last frame back to its first, so it is held here.
+    if (at >= duration) {
+      poseOf(skeleton, frames[frames.size() - 1], out);
+      return true;
+    }
+    at = std::max(at, 0.0);
+  }
+  return sampleFor(skeleton, static_cast<float>(at), out);
+}
+
+void OkClip::poseOf(const OkSkeleton &skeleton, const Frame &frame,
+                    OkPose *out) const {
   *out = skeleton.restPose();
   for (size_t k = 0; k < boneNames.size(); k++) {
     int bone = skeleton.findBone(boneNames[k]);
@@ -236,7 +269,6 @@ bool OkClip::sampleFor(const OkSkeleton &skeleton, float time,
       out->translations[static_cast<size_t>(bone)] = frame.root;
     }
   }
-  return true;
 }
 
 std::string OkClip::toJson() const {
