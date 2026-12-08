@@ -242,3 +242,74 @@ TEST_CASE("sampleFor drops the root translation when the skeleton lacks the "
   // ...while the bones it does share still turn.
   REQUIRE_THAT(angleOf(pose.rotations[1]), WithinAbs(HALF_PI, CLOSE));
 }
+
+namespace {
+
+  // Two frames at 10 fps that move every bone: the root rises from
+  // y = 0 to y = 1 and the foot slides from x = 1 to x = 3.
+  OkClip stride() {
+    OkClip                   clip;
+    std::vector<std::string> names;
+    names.push_back("root");
+    names.push_back("foot");
+    clip.setBoneNames(names);
+    clip.setFps(10.0f);
+    std::vector<glm::quat> still(2, identity());
+    std::vector<glm::vec3> first;
+    first.push_back(glm::vec3(0.0f, 0.0f, 0.0f));
+    first.push_back(glm::vec3(1.0f, 0.0f, 0.0f));
+    std::vector<glm::vec3> second;
+    second.push_back(glm::vec3(0.0f, 1.0f, 0.0f));
+    second.push_back(glm::vec3(3.0f, 0.0f, 0.0f));
+    clip.addFrame(first, still);
+    clip.addFrame(second, still);
+    return clip;
+  }
+
+}  // namespace
+
+TEST_CASE("A clip can move every bone, not only its root", "[clip]") {
+  OkClip clip = stride();
+  REQUIRE(clip.getFrameCount() == 2);
+  REQUIRE(clip.hasTranslations());
+  REQUIRE_FALSE(slide(false).hasTranslations());
+  // The root's translation is the first bone's.
+  REQUIRE_THAT(clip.getFrame(1).root.y, WithinAbs(1.0f, CLOSE));
+  REQUIRE(clip.getFrame(1).translations.size() == 2);
+  OkClip::Frame frame;
+  REQUIRE(clip.sample(0.05f, &frame));
+  REQUIRE_THAT(frame.root.y, WithinAbs(0.5f, CLOSE));
+  REQUIRE_THAT(frame.translations[1].x, WithinAbs(2.0f, CLOSE));
+
+  OkSkeleton skeleton;
+  skeleton.addBone("root", -1, glm::vec3(0.0f, 5.0f, 0.0f), identity());
+  skeleton.addBone("foot", 0, glm::vec3(9.0f, 0.0f, 0.0f), identity());
+  OkPose pose;
+  REQUIRE(clip.sampleFor(skeleton, 0.05f, &pose));
+  REQUIRE_THAT(pose.translations[0].y, WithinAbs(0.5f, CLOSE));
+  REQUIRE_THAT(pose.translations[1].x, WithinAbs(2.0f, CLOSE));
+}
+
+TEST_CASE("A clip's frames are all of one kind", "[clip]") {
+  OkClip                 clip = stride();
+  std::vector<glm::quat> still(2, identity());
+  // A root-only frame does not join frames that move every bone...
+  REQUIRE_FALSE(clip.addFrame(glm::vec3(0.0f), still));
+  // ...nor the other way round.
+  OkClip                 rootOnly = slide(false);
+  std::vector<glm::vec3> moves(2, glm::vec3(0.0f));
+  REQUIRE_FALSE(rootOnly.addFrame(moves, still));
+  // One translation a bone, every one finite.
+  std::vector<glm::vec3> short1(1, glm::vec3(0.0f));
+  REQUIRE_FALSE(clip.addFrame(short1, still));
+  std::vector<glm::vec3> bad(2, glm::vec3(0.0f));
+  bad[1].x = std::numeric_limits<float>::quiet_NaN();
+  REQUIRE_FALSE(clip.addFrame(bad, still));
+  REQUIRE(clip.getFrameCount() == 2);
+  // A new set of bones starts over, of either kind.
+  std::vector<std::string> names(1, "root");
+  clip.setBoneNames(names);
+  REQUIRE_FALSE(clip.hasTranslations());
+  REQUIRE(
+      clip.addFrame(glm::vec3(1.0f), std::vector<glm::quat>(1, identity())));
+}

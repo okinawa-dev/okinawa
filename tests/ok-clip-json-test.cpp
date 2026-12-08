@@ -162,3 +162,33 @@ TEST_CASE("Clips save and load through a file", "[clip-json]") {
   REQUIRE_FALSE(back.load(file.string(), &error));
   REQUIRE(mentions(error, file.string()));
 }
+
+TEST_CASE("A clip that moves every bone keeps its translations through JSON",
+          "[clip-json]") {
+  OkClip                   clip;
+  std::vector<std::string> names;
+  names.push_back("root");
+  names.push_back("foot");
+  clip.setBoneNames(names);
+  std::vector<glm::quat> still(2, OkSkeleton::makeQuat(0, 0, 0, 1));
+  std::vector<glm::vec3> moves;
+  moves.push_back(glm::vec3(0.0f, 1.0f, 0.0f));
+  moves.push_back(glm::vec3(0.25f, 0.0f, -0.5f));
+  REQUIRE(clip.addFrame(moves, still));
+  nlohmann::json doc = nlohmann::json::parse(clip.toJson());
+  // Version 2 only for what version 1 cannot say.
+  REQUIRE(doc["version"] == 2);
+  REQUIRE(doc["frames"][0]["translations"].size() == 2);
+  REQUIRE(nlohmann::json::parse(wave().toJson())["version"] == 1);
+  OkClip      back;
+  std::string error;
+  REQUIRE(back.fromJson(clip.toJson(), &error));
+  REQUIRE(back.hasTranslations());
+  REQUIRE_THAT(back.getFrame(0).translations[1].z, WithinAbs(-0.5f, EXACT));
+  REQUIRE_THAT(back.getFrame(0).root.y, WithinAbs(1.0f, EXACT));
+
+  nlohmann::json broken = doc;
+  broken["frames"][0]["translations"].erase(1);
+  REQUIRE_FALSE(back.fromJson(broken.dump(), &error));
+  REQUIRE(mentions(error, "translations"));
+}

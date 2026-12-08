@@ -10,11 +10,15 @@
 
 /**
  * @brief An animation as a list of frames: per frame, where the root is
- *        and how every named bone is turned.
+ *        and how every named bone is turned -- or, in a clip that moves
+ *        every bone, where every named bone is as well.
  *
  * Bones are named, not numbered, so a clip can be put on any skeleton
  * that has bones of those names (sampleFor). The first named bone is the
  * root: it receives the frame's translation as well as its rotation.
+ * A clip whose frames carry a translation for every bone (an imported
+ * one: rigs that hang the feet from the root move them by translation)
+ * puts each of them on its bone; every frame of a clip is of one kind.
  *
  * Time runs at `fps` frames a second. A clip that loops goes from its
  * last frame back to its first in one more frame, so it lasts
@@ -28,11 +32,15 @@ public:
   struct Frame {
     glm::vec3              root;
     std::vector<glm::quat> rotations;  // one per bone name, in order
+    /// One per bone name, in order, in a clip that moves every bone
+    /// (the first is `root`); empty in one that moves only its root.
+    std::vector<glm::vec3> translations;
     Frame();
   };
 
-  /// The newest `okinawa-clip` version this build reads and writes.
-  static const int FORMAT_VERSION = 1;
+  /// The newest `okinawa-clip` version this build reads and writes. A
+  /// clip that moves only its root is still written as version 1.
+  static const int FORMAT_VERSION = 2;
 
   OkClip();
 
@@ -51,6 +59,16 @@ public:
    *        length. Rotations are stored normalised.
    */
   bool addFrame(const glm::vec3 &root, const std::vector<glm::quat> &rotations);
+  /**
+   * @brief Append a frame that places every bone: one translation and
+   *        one rotation a bone, the first translation the root's. False
+   *        on the same grounds, or when the clip already holds frames
+   *        that move only the root.
+   */
+  bool addFrame(const std::vector<glm::vec3> &translations,
+                const std::vector<glm::quat> &rotations);
+  /** @brief Whether the frames place every bone, not only the root. */
+  bool hasTranslations() const;
   int  getFrameCount() const;
   /** @brief A frame; an empty one when out of range. */
   const Frame &getFrame(int index) const;
@@ -58,8 +76,9 @@ public:
   void         clear();
 
   /**
-   * @brief The clip at a time: the root interpolated linearly, every
-   *        rotation by the shortest spherical path.
+   * @brief The clip at a time: the root (and every translation)
+   *        interpolated linearly, every rotation by the shortest
+   *        spherical path.
    * @return false when the clip has no frames.
    */
   bool sample(float time, Frame *out) const;
@@ -68,7 +87,8 @@ public:
    *        rest pose with every bone the clip names replaced. Bones
    *        the skeleton lacks are skipped; when that is the clip's root
    *        (its first bone), the root translation is dropped and every
-   *        bone keeps its rest translation.
+   *        bone keeps its rest translation. A clip that moves every bone
+   *        sets the translation of every bone it names.
    * @return false when the clip has no frames.
    */
   bool sampleFor(const OkSkeleton &skeleton, float time, OkPose *out) const;
@@ -84,6 +104,7 @@ public:
 private:
   std::vector<std::string> boneNames;
   std::vector<Frame>       frames;
+  bool                     translated;
   float                    fps;
   bool                     loop;
   Frame                    noFrame;

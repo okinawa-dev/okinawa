@@ -25,6 +25,20 @@ namespace {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
   }
 
+  /** @brief Every rotation normalised into `out`; false for a bad one. */
+  bool normalised(const std::vector<glm::quat> &rotations,
+                  std::vector<glm::quat>       *out) {
+    out->clear();
+    for (size_t i = 0; i < rotations.size(); i++) {
+      float length = glm::length(rotations[i]);
+      if (!std::isfinite(length) || length < MIN_QUAT_LENGTH) {
+        return false;
+      }
+      out->push_back(rotations[i] / length);
+    }
+    return true;
+  }
+
 }  // namespace
 
 const int OkClip::FORMAT_VERSION;
@@ -34,13 +48,15 @@ OkClip::Frame::Frame() {
 }
 
 OkClip::OkClip() {
-  fps  = DEFAULT_FPS;
-  loop = false;
+  fps        = DEFAULT_FPS;
+  loop       = false;
+  translated = false;
 }
 
 void OkClip::setBoneNames(const std::vector<std::string> &names) {
   boneNames = names;
   frames.clear();
+  translated = false;
 }
 
 const std::vector<std::string> &OkClip::getBoneNames() const {
@@ -70,20 +86,46 @@ bool OkClip::addFrame(const glm::vec3              &root,
   if (boneNames.empty() || rotations.size() != boneNames.size()) {
     return false;
   }
-  if (!isFinite(root)) {
+  if (!isFinite(root) || (translated && !frames.empty())) {
     return false;
   }
   Frame frame;
   frame.root = root;
-  for (size_t i = 0; i < rotations.size(); i++) {
-    float length = glm::length(rotations[i]);
-    if (!std::isfinite(length) || length < MIN_QUAT_LENGTH) {
-      return false;
-    }
-    frame.rotations.push_back(rotations[i] / length);
+  if (!normalised(rotations, &frame.rotations)) {
+    return false;
   }
   frames.push_back(frame);
+  translated = false;
   return true;
+}
+
+bool OkClip::addFrame(const std::vector<glm::vec3> &translations,
+                      const std::vector<glm::quat> &rotations) {
+  if (boneNames.empty() || rotations.size() != boneNames.size() ||
+      translations.size() != boneNames.size()) {
+    return false;
+  }
+  if (!translated && !frames.empty()) {
+    return false;
+  }
+  for (size_t i = 0; i < translations.size(); i++) {
+    if (!isFinite(translations[i])) {
+      return false;
+    }
+  }
+  Frame frame;
+  frame.root         = translations[0];
+  frame.translations = translations;
+  if (!normalised(rotations, &frame.rotations)) {
+    return false;
+  }
+  frames.push_back(frame);
+  translated = true;
+  return true;
+}
+
+bool OkClip::hasTranslations() const {
+  return translated && !frames.empty();
 }
 
 int OkClip::getFrameCount() const {
@@ -108,8 +150,9 @@ float OkClip::getDuration() const {
 void OkClip::clear() {
   boneNames.clear();
   frames.clear();
-  fps  = DEFAULT_FPS;
-  loop = false;
+  translated = false;
+  fps        = DEFAULT_FPS;
+  loop       = false;
 }
 
 bool OkClip::sample(float time, Frame *out) const {
@@ -159,6 +202,11 @@ bool OkClip::sample(float time, Frame *out) const {
   const Frame &from = frames[first];
   const Frame &to   = frames[second];
   out->root         = glm::mix(from.root, to.root, along);
+  out->translations.resize(from.translations.size());
+  for (size_t i = 0; i < from.translations.size(); i++) {
+    out->translations[i] =
+        glm::mix(from.translations[i], to.translations[i], along);
+  }
   out->rotations.resize(from.rotations.size());
   for (size_t i = 0; i < from.rotations.size(); i++) {
     // glm::slerp takes the shorter arc (it flips one end when the two
@@ -182,7 +230,9 @@ bool OkClip::sampleFor(const OkSkeleton &skeleton, float time,
       continue;
     }
     out->rotations[static_cast<size_t>(bone)] = frame.rotations[k];
-    if (k == 0) {
+    if (k < frame.translations.size()) {
+      out->translations[static_cast<size_t>(bone)] = frame.translations[k];
+    } else if (k == 0) {
       out->translations[static_cast<size_t>(bone)] = frame.root;
     }
   }
@@ -191,14 +241,15 @@ bool OkClip::sampleFor(const OkSkeleton &skeleton, float time,
 
 std::string OkClip::toJson() const {
   nlohmann::json doc;
-  int            version    = FORMAT_VERSION;
-  int            frameCount = static_cast<int>(frames.size());
-  doc["format"]             = CLIP_FORMAT;
-  doc["version"]            = version;
-  doc["fps"]                = fps;
-  doc["loop"]               = loop;
-  doc["frameCount"]         = frameCount;
-  nlohmann::json names      = nlohmann::json::array();
+  // Version 1 for what version 1 can say, so older readers still read it.
+  int version          = hasTranslations() ? FORMAT_VERSION : 1;
+  int frameCount       = static_cast<int>(frames.size());
+  doc["format"]        = CLIP_FORMAT;
+  doc["version"]       = version;
+  doc["fps"]           = fps;
+  doc["loop"]          = loop;
+  doc["frameCount"]    = frameCount;
+  nlohmann::json names = nlohmann::json::array();
   for (size_t i = 0; i < boneNames.size(); i++) {
     names.push_back(boneNames[i]);
   }
@@ -212,6 +263,13 @@ std::string OkClip::toJson() const {
       rotations.push_back(okQuatJson(frames[f].rotations[r]));
     }
     frame["rotations"] = rotations;
+    if (!frames[f].translations.empty()) {
+      nlohmann::json translations = nlohmann::json::array();
+      for (size_t t = 0; t < frames[f].translations.size(); t++) {
+        translations.push_back(okVec3Json(frames[f].translations[t]));
+      }
+      frame["translations"] = translations;
+    }
     list.push_back(frame);
   }
   doc["frames"] = list;
@@ -285,12 +343,41 @@ bool OkClip::fromJson(const std::string &text, std::string *error) {
   parsed.setBoneNames(names);
   parsed.setFps(rate);
   parsed.setLoop(doc["loop"].get<bool>());
+  // Frames that place every bone (version 2) carry 'translations'; the
+  // first frame says which kind the clip is, and every other follows.
+  bool moves =
+      !list.empty() && list[0].is_object() && list[0].contains("translations");
   for (size_t f = 0; f < list.size(); f++) {
-    const nlohmann::json &frame = list[f];
-    std::string           where = "frame " + std::to_string(f);
-    glm::vec3             root(0.0f);
-    if (!frame.is_object() || !frame.contains("root") ||
-        !okJsonVec3(frame.at("root"), &root)) {
+    const nlohmann::json  &frame = list[f];
+    std::string            where = "frame " + std::to_string(f);
+    glm::vec3              root(0.0f);
+    std::vector<glm::vec3> translations;
+    if (moves) {
+      if (!frame.is_object() || !frame.contains("translations") ||
+          !frame.at("translations").is_array() ||
+          frame.at("translations").size() != names.size()) {
+        okSetError(error, where +
+                              ": 'translations' must hold one translation "
+                              "for each of the " +
+                              std::to_string(names.size()) + " bones");
+        return false;
+      }
+      for (size_t t = 0; t < names.size(); t++) {
+        glm::vec3 at(0.0f);
+        if (!okJsonVec3(frame.at("translations")[t], &at)) {
+          okSetError(error, where + ", bone '" + names[t] +
+                                "': a translation is three numbers");
+          return false;
+        }
+        translations.push_back(at);
+      }
+    } else if (frame.is_object() && frame.contains("translations")) {
+      okSetError(error, where + ": 'translations' in a clip whose first frame "
+                                "has none");
+      return false;
+    }
+    if (!frame.is_object() || (!moves && !frame.contains("root")) ||
+        (frame.contains("root") && !okJsonVec3(frame.at("root"), &root))) {
       okSetError(error, where + ": 'root' must be three numbers");
       return false;
     }
@@ -312,7 +399,9 @@ bool OkClip::fromJson(const std::string &text, std::string *error) {
       }
       rotations.push_back(q);
     }
-    if (!parsed.addFrame(root, rotations)) {
+    bool added = moves ? parsed.addFrame(translations, rotations)
+                       : parsed.addFrame(root, rotations);
+    if (!added) {
       okSetError(error, where + ": refused");
       return false;
     }
