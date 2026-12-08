@@ -729,7 +729,7 @@ frame's interface code reads it.
 
 ## Compile-time toggle
 
-The server is guarded by `OKINAWA_WITH_MCP`, decided by the compiler in `mcp-config.hpp`: **on in debug builds, off in release** (release defines `NDEBUG`). Two xmake options override that default, and at most one should be set: `xmake f --mcp=y` forces it on (MCP in a release build, say), `xmake f --no-mcp=y` forces it off (a lean debug build). When it is off, no MCP/HTTP server code lands in the binary; the `OkMcp` registry, the engine tools and the loop queue are still compiled, so an application builds the same either way.
+The server is guarded by `OKINAWA_WITH_MCP`, which `mcp-config.hpp` decides from the build mode: compiled in a `debug` build, left out of `release` and `releasedbg` (both define `NDEBUG`). Override that with at most one of two xmake options: `xmake f --mcp=y` forces it in, `xmake f --no-mcp=y` forces it out. When excluded, no MCP/HTTP server code or its header-only dependencies land in the binary, and `OkCore::enableMcpServer()` only logs a warning; the `OkMcp` registry, the engine tools and the loop queue are still compiled, so an application builds the same either way.
 
 ## OkMcpServer methods
 

@@ -9,8 +9,9 @@
 // the engine is consumed through `includes()` by another project.
 //
 // The build system can force the choice by defining OKINAWA_MCP_FORCE to 1
-// (force on) or 0 (force off) — the xmake option `mcp=on|off`. The default
-// `mcp=auto` defines nothing here, leaving the NDEBUG-based decision.
+// (force on) or 0 (force off) — the xmake options `--mcp=y` and `--no-mcp=y`.
+// With neither set nothing is defined here, leaving the NDEBUG-based
+// decision.
 //
 // Include this header before any `#ifdef OKINAWA_WITH_MCP` check.
 #ifdef OKINAWA_MCP_FORCE

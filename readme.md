@@ -6,7 +6,7 @@
 
 **Documentation: [okinawa-dev.github.io/okinawa](https://okinawa-dev.github.io/okinawa/)**
 
-This is a work in progress C++ 3D game engine, inspired by [okinawa.js](https://github.com/okinawa-dev/okinawa.js), a previous version coded in JavaScript. The goal is to create a game engine that is easy to use, flexible, and powerful. The engine is designed to be modular, so you can easily add or remove features as needed.
+This is a work in progress C++ 3D game engine, inspired by [okinawa.js](https://github.com/okinawa-dev/okinawa.js), a previous version coded in JavaScript. The goal is to create a game engine that is easy to use, flexible, and powerful. The code is organised by area (rendering, cameras, lighting, input, scenes, importers...), and the in-engine MCP server can be left out at build time.
 
 The engine is built as a static library (`libokinawa.a`) and consumed from source by other projects. I'm currently testing it on a MacOS machine. Feedback is welcome.
 
@@ -17,8 +17,8 @@ With just this repository, without a game, you can build the library and run the
 The project is built with [xmake](https://xmake.io), which also manages
 the third-party dependencies through its package manager (xrepo). There
 is no separate dependency-installation step: the dependencies (glm,
-glfw, stb, opengl, catch2) are fetched and built automatically on the
-first build.
+glfw, stb, opengl, glew off macOS, catch2, cpp-httplib, nlohmann_json)
+are fetched and built automatically on the first build.
 
 ### Tools needed
 
@@ -62,9 +62,16 @@ xmake
 xmake build okinawa       # just the library
 xmake build okinawa_test  # just the tests
 
+# Optimised build with symbols: the one to develop and measure against
+xmake f -m releasedbg && xmake
+
 # Release build
 xmake f -m release && xmake
 ```
+
+`debug` is the default and builds at `-O0`, which is far too slow to
+judge how anything performs; `releasedbg` is optimised like `release`
+but keeps the symbols a debugger and a profiler need.
 
 Builds are incremental only: xmake's build cache (`build.ccache`, on by
 default) is turned off in `xmake.lua`, because it never trims itself and
@@ -81,7 +88,8 @@ rendered frame, inject input and read telemetry. The app opts in at runtime by
 calling `OkCore::enableMcpServer()`.
 
 Whether the server is *compiled in* is a build-time choice with a
-**mode-dependent default — included in debug, excluded in release**. The
+**mode-dependent default — included in debug, excluded in release and
+releasedbg** (both define `NDEBUG`). The
 decision is made by the compiler from `NDEBUG` (in `mcp-config.hpp`), so it
 works the same when okinawa is built standalone or consumed through another
 project's `includes()`. Override the default with at most one option:
@@ -101,12 +109,15 @@ binary, and `enableMcpServer()` becomes a no-op that logs a warning.
 > `on_config` does not run for an included sub-target; and an option's dynamic
 > `on_check` defines do not propagate). Letting the compiler decide via
 > `NDEBUG`, with the override carried by *static* option defines, is the robust
-> path. See the okinawa MCP ADR for the full rationale.
+> path. The comments in `xmake.lua` and `src/okinawa/mcp/mcp-config.hpp`
+> carry the rest, and the [MCP server reference](https://okinawa-dev.github.io/okinawa/reference/mcp.html)
+> lists the tools.
 
 ## Consuming the engine
 
 The engine is consumed from source by other xmake projects (for example
-`wadviewer` and `heist`) as a local sub-dependency. This lets you edit
+[wadviewer](https://github.com/neverbot/wadviewer)) as a local
+sub-dependency. This lets you edit
 the engine and the consuming app together and just rebuild the app,
 without producing or reinstalling any binary package. The exact wiring
 lives in each consumer's `xmake.lua`.
@@ -171,8 +182,9 @@ are reported too, and there is nothing to be done about those.
 ## Libraries used
 
 - [glfw](https://github.com/glfw/glfw): A multi-platform library for OpenGL, OpenGL ES, Vulkan, window and input.
+- [glew](https://github.com/nigels-com/glew): The OpenGL function loader, used off macOS (macOS links its OpenGL framework directly).
 - [glm](https://github.com/g-truc/glm): OpenGL Mathematics (GLM), is a header only C++ mathematics library for graphics software.
 - [stb-image](https://github.com/nothings/stb): Single-file public domain image loading library.
-- [Catch2](https://github.com/catchorg/Catch2): A modern, C++-native, header-only, test framework for unit-tests, TDD and BDD.
+- [Catch2](https://github.com/catchorg/Catch2): A modern, C++-native test framework for unit-tests, TDD and BDD.
 - [cpp-httplib](https://github.com/yhirose/cpp-httplib): Header-only HTTP server, used by the optional in-engine MCP server (only when compiled in).
 - [nlohmann/json](https://github.com/nlohmann/json): Header-only JSON library, used by the MCP server (only when compiled in).
